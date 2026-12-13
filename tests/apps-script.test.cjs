@@ -9,6 +9,7 @@ const fs = require("fs");
 const vm = require("vm");
 const path = require("path");
 const assert = require("assert");
+const crypto = require("crypto");
 const ROOT = path.resolve(__dirname, "..");
 const J = (x) => JSON.parse(JSON.stringify(x));
 
@@ -24,7 +25,8 @@ function sheet(name) {
     getLastRow: () => d.length,
     getLastColumn: () => width(),
     deleteRow: (r) => d.splice(r - 1, 1),
-    getRange: (r, c, nr = 1, nc = 1) => ({
+    getRange: (r, c, nr = 1, nc = 1) => {
+     const rng = {
       getValues: () => d.slice(r - 1, r - 1 + nr).map((x) => x.slice(c - 1, c - 1 + nc)),
       getValue: () => (d[r - 1] || [])[c - 1],
       setValues: (v) =>
@@ -35,11 +37,15 @@ function sheet(name) {
       setValue: (v) => {
         while (d.length < r) d.push(Array(width()).fill(""));
         d[r - 1][c - 1] = v;
+        return rng;
       },
-      setNumberFormats: () => {}, setNumberFormat: () => {}, setBackground: () => {}, insertCheckboxes: () => {},
+      setNumberFormats: () => {}, setNumberFormat: () => {}, setBackground: () => rng, setFontWeight: () => rng, setFontColor: () => rng,
+      insertCheckboxes: () => {},
       getColumn: () => c, getRow: () => r, getNumColumns: () => nc,
       getSheet: () => sheet(name),
-    }),
+     };
+     return rng;
+    },
   };
 }
 const ssObj = { getSheetByName: sheet, getUrl: () => "https://sheet", toast: () => {} };
@@ -49,26 +55,43 @@ const MA_REGION = {
   bounds: { south: 41.18, north: 42.89, west: -73.51, east: -69.85 }, center: { lat: 42.3601, lng: -71.0589 },
   exampleTowns: "Worcester, Cape Cod, Greater Boston, statewide", exampleOrgs: ["Sunrise Boston — monthly", "Mass Power Forward — a few times a year"],
 };
-const props = { ADMIN_EMAILS: "admin1@example.org, admin2@example.org, admin3@example.org", REGION_JSON: JSON.stringify(MA_REGION) };
+const mailQuota = { left: 100 };
+// SITE_URL: the map's address (Set up sheet asks for it); login and review-page links are built from it.
+const props = { ADMIN_EMAILS: "admin1@example.org, admin2@example.org, admin3@example.org", REGION_JSON: JSON.stringify(MA_REGION), SITE_URL: "https://ma.climateorgmap.earth/" };
 const mail = [];
 const cache = {};
+const cacheTtl = {};
+const signed = (buf) => Array.from(buf, (b) => (b > 127 ? b - 256 : b));
 const ctx = {
   console, Math, Date, JSON, String, Number, Array, Object, RegExp, isNaN,
   SpreadsheetApp: { getActiveSpreadsheet: () => ssObj, openById: () => ssObj, getActive: () => ssObj },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => (props[k] = v), deleteProperty: (k) => delete props[k] }) },
-  CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => (cache[k] = v), remove: (k) => delete cache[k] }) },
+  CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v, ttl) => ((cache[k] = v), (cacheTtl[k] = ttl)), remove: (k) => delete cache[k] }) },
+  ContentService: { MimeType: { JSON: "json" }, createTextOutput: (s) => ({ getContent: () => s, setMimeType() { return this; } }) },
+  HtmlService: { createHtmlOutput: (h) => ({ html: h, setTitle() { return this; }, addMetaTag() { return this; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
-  Session: { getScriptTimeZone: () => "America/New_York", getActiveUser: () => ({ getEmail: () => "" }) },
-  MailApp: { sendEmail: (to, subject, body) => mail.push({ to, subject, body }) },
+  Session: { getScriptTimeZone: () => "America/New_York", getActiveUser: () => ({ getEmail: () => "" }), getEffectiveUser: () => ({ getEmail: () => "deployer@example.org" }) },
+  MailApp: { sendEmail: (to, subject, body, opts) => mail.push({ to, subject, body, opts }), getRemainingDailyQuota: () => mailQuota.left },
+  // Apps Script's Utilities, backed by Node's crypto (bytes come back signed, as in Apps Script)
+  Utilities: {
+    sleep: () => {},
+    getUuid: () => crypto.randomUUID(),
+    computeHmacSha256Signature: (v, k) => signed(crypto.createHmac("sha256", k).update(v, "utf8").digest()),
+    base64EncodeWebSafe: (x) => (typeof x === "string" ? Buffer.from(x, "utf8") : Buffer.from(x)).toString("base64").replace(/\+/g, "-").replace(/\//g, "_"),
+    base64DecodeWebSafe: (x) => signed(Buffer.from(x.replace(/-/g, "+").replace(/_/g, "/"), "base64")),
+    newBlob: (bytes) => ({ getDataAsString: () => Buffer.from(bytes).toString("utf8") }),
+  },
   Maps: { newGeocoder: () => ({ setRegion() { return this; }, geocode: (q) => ({ status: "OK", results: [{ geometry: { location: /Natick/.test(q) ? { lat: 42.2834, lng: -71.3495 } : { lat: 42.36, lng: -71.06 } } }] }) }) },
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "apps-script/Code.gs"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "apps-script/Confirm.gs"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "apps-script/SignIn.gs"), "utf8"), ctx);
 const G = (name) => vm.runInContext(name, ctx);
 const Q = G("Q"), COLS = G("COLS");
-// A frozen copy of the MA map's data (so the tests work in any copy, including one that starts empty).
-const orig = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/fixtures/ma-data.json"), "utf8"));
+// A fixed copy of the MA map's data (the Oct 1 snapshot), so the tests work in any copy, including one that starts
+// empty, and the checks below have this exact starting point.
+const orig = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/fixtures/data.json"), "utf8"));
 // A coalition event for the edit tests below (the real MYCC call left the map in the Oct 18 event check: no page).
 const myccCo = orig.coalitions.find((c) => c.id === "mycc");
 if (!myccCo.events.some((e) => e.id === "mycc_e_call_1004")) myccCo.events.push({ id: "mycc_e_call_1004", name: "MYCC full-coalition call",
@@ -200,7 +223,7 @@ assert.ok(!data().organizations.find((o) => o.name === "Sneaky Org"));
 
 // a new org with no verified email: held, and an admin can't approve it either
 submit("fo", "", { [Q.whichOrg]: NEW_ORG, [Q.orgName]: "Unverified Org" });
-assert.match(review().at(-1).reason, /^NO EMAIL — a new organization needs a verified email/);
+assert.match(review().at(-1).reason, /^NO EMAIL — a new organization needs an email/);
 {
   const r3 = book["Needs Review"].length;
   book["Needs Review"][r3 - 1][approveCol - 1] = true;
@@ -304,6 +327,7 @@ submit("fo", "point@bls.org", { [Q.whichOrg]: BLS, [Q.pointName]: "Rae Lin", [Q.
   const link = mail.filter((m) => m.to === "rae@bls.org" && /confirm your email/.test(m.subject)).pop();
   assert.ok(link, "verification email sent");
   const token = /\?verify=([0-9a-f]+)/.exec(link.body)[1];
+  assert.match(token, /^[0-9a-f]{32}$/, "confirm link token is always 32 hex characters (the page checks this)");
   submit("fo", "rae@bls.org", { [Q.whichOrg]: BLS, [Q.orgDesc]: "Edited by the new point person" });
   assert.notEqual(data().organizations.find((o) => o.id === "boston_latin_school_youthcan").description, "Edited by the new point person", "pending editor held");
   assert.match(G("confirmVerification_")(token), /confirmed/);
@@ -498,7 +522,6 @@ console.log("second round trip (org-owned items, locations, links) OK");
   };
   let flaky = 2;
   ctx.FormApp = { ItemType: T, openById: (id) => { if (id === "e" && flaky-- > 0) throw new Error("Unexpected error while getting the method or property openById on object FormApp."); return forms[id]; } };
-  ctx.Utilities = { sleep: () => {} };
   Object.assign(props, { FORM_ORG: "o", FORM_EVENT: "e", FORM_PROJECT: "p", FORM_ACTION: "a", FORM_FEEDBACK: "f" });
   const cfg = J(G("siteFormConfig_")());
   assert.match(cfg.org.orgEntry, /^entry\.\d+$/);
@@ -633,6 +656,21 @@ console.log("second round trip (org-owned items, locations, links) OK");
   console.log("reviewed connections import OK");
 }
 {
+  // social media links from the website check (Nov 14): only empty cells, only rows without a note, one cell per group
+  const rows = [["group_id","group_name","site_used","site_source","platform","handle","url","found_on","note"],
+    ["a","A","","website","instagram","a1","https://www.instagram.com/a1","",""],
+    ["a","A","","website","facebook","a1","https://www.facebook.com/a1","",""],
+    ["a","A","","website","instagram","a1","https://www.instagram.com/a1","x",""],
+    ["b","B","","website","instagram","nat","https://www.instagram.com/nat","","probably a national account"],
+    ["c","C","","website","instagram","c","https://www.instagram.com/c","",""],
+    ["mpf","MPF","","website","x","mpf","https://x.com/mpf","",""],
+    ["zz","ZZ","","website","x","zz","https://x.com/zz","",""], ["a","A","","","","","","","no social links on the site"]];
+  const t = { orgs: [{ id: "a" }, { id: "b" }, { id: "c", social_links: "https://bsky.app/profile/c" }], coalitions: [{ id: "mpf" }] };
+  const out = J(G("socialLinksToFill_")(rows, t));
+  assert.deepEqual(out, [{ tab: "org", id: "a", links: "https://www.instagram.com/a1, https://www.facebook.com/a1" }, { tab: "coalition", id: "mpf", links: "https://x.com/mpf" }]);
+  console.log("social links from the website check OK");
+}
+{
   // The org form update keeps the typed "works with" box and removes the old grid (it used to add it back).
   const T = { TEXT: "TEXT", PARAGRAPH_TEXT: "P", CHECKBOX: "CB", GRID: "GRID", PAGE_BREAK: "PB" };
   let items = [
@@ -685,81 +723,591 @@ console.log("second round trip (org-owned items, locations, links) OK");
   console.log("social justice feed OK");
 }
 {
-  // Group Confirmation Screen (Oct 29): one private link per group; approve / edit / remove; point people (max 3); holds.
+  // Group Confirmation Screen (Nov 3): the static page talks to the web app with plain JSON (GET ?api=confirm, doPost).
+  // One private link per organization and coalition; one editor at a time (page lock) with autosave; the first submit
+  // wins; two more point people; best way to reach cleared without a phone.
   const LC = G("LINK_COLS");
-  book["Links"] = [LC.slice()];
+  book["Links"] = [LC.filter((c) => c !== "kind")]; // a sheet made before coalitions had links: the kind column gets added
   props.LINKS_SHEET_ID = "links-sheet"; // the fake opens the same workbook
+  const PAGE = "https://ma.climateorgmap.earth/confirm.html";
+  assert.equal(G("confirmPageUrl_")(), PAGE);
   const t0 = ctx.readAll_();
-  const added = G("addConfirmationLinks_")(ssObj, t0, "https://script/exec");
-  assert.ok(added > 50, "a link per visible org");
-  assert.equal(G("addConfirmationLinks_")(ssObj, ctx.readAll_(), "https://script/exec"), 0, "running again adds nothing");
+  const added = G("addConfirmationLinks_")(ssObj, t0, PAGE);
+  assert.equal(book["Links"][0].join(","), LC.join(","), "kind column appended");
+  assert.ok(added > 50, "a link per visible org (and coalition)");
+  assert.equal(G("addConfirmationLinks_")(ssObj, ctx.readAll_(), PAGE), 0, "running again adds nothing");
   const linkRows = () => book["Links"].slice(1).map((r) => Object.fromEntries(LC.map((c, i) => [c, r[i]])));
-  // a group with events
+  const linkOf = (id, kind = "organization") => linkRows().find((r) => r.org_id === id && r.kind === kind);
+  assert.equal(linkRows().filter((r) => r.kind === "coalition").length, t0.coalitions.length, "a link per coalition");
+  const post = (body) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).getContent());
+  const get = (t) => JSON.parse(ctx.doGet({ parameter: { api: "confirm", t } }).getContent());
+  const A = "a".repeat(32), B = "b".repeat(32), C = "c".repeat(32);
+
+  // addresses: rewriting old-style links and blank kinds (menu: updateConfirmationLinkAddresses)
+  {
+    const col = (n) => LC.indexOf(n);
+    book["Links"][1][col("link")] = "https://script/exec?confirm=" + book["Links"][1][col("token")];
+    book["Links"][1][col("kind")] = "";
+    props.CONFIRM_PAGE_URL = "https://example.org/c.html";
+    G("updateConfirmationLinkAddresses")();
+    assert.ok(linkRows().every((r) => r.link === "https://example.org/c.html?t=" + r.token), "every link points at the page");
+    assert.equal(linkRows()[0].kind, "organization");
+    delete props.CONFIRM_PAGE_URL;
+    G("updateConfirmationLinkAddresses")();
+    assert.equal(linkRows()[0].link, PAGE + "?t=" + linkRows()[0].token);
+  }
+
+  // an organization with events and no point people yet
   const evs = ctx.readAll_().events.filter((e) => e.host_org_id && !ctx.isTrue_(e.hidden));
-  const orgId = evs[0].host_org_id;
-  const L = linkRows().find((r) => r.org_id === orgId);
+  const orgId = evs.map((e) => e.host_org_id).find((id) => id !== "boston_latin_school_youthcan" && G("pointPeopleOf_")(id, ctx.readAll_().editors).length === 0);
+  const L = linkOf(orgId);
   assert.match(L.token, /^[0-9a-f]{32}$/);
-  assert.equal(L.link, "https://script/exec?confirm=" + L.token);
+  assert.equal(L.link, PAGE + "?t=" + L.token);
   assert.equal(G("linkRow_")("deadbeef"), null);
-  const data = G("confirmData_")(G("linkRow_")(L.token).rec, ctx.readAll_());
-  assert.equal(data.org.id, orgId);
-  assert.ok(data.items.some((i) => i.id === evs[0].id && i.kind === "event"));
-  assert.ok(data.items.every((i) => i.id), "items have ids");
-  assert.equal(G("maskEmail_")("nathan@example.org"), "na•••@example.org");
-  // save for later keeps the state
+
+  // GET api: data shape for an organization and a coalition
+  const g = get(L.token);
+  assert.equal(g.ok, true);
+  const dd = g.data;
+  assert.equal(dd.kind, "organization"); assert.equal(dd.org.id, orgId); assert.equal(dd.org.kind, "org");
+  assert.equal(dd.token, L.token); assert.equal(dd.submittedAt, ""); assert.equal(dd.draft, null); assert.equal(dd.draftAt, "");
+  assert.equal(dd.maxPointPeople, 3); assert.equal(dd.lockSeconds, 150); assert.equal(dd.pingSeconds, 15);
+  assert.deepEqual(Object.keys(dd.fields).sort(), ["action", "coalition", "event", "org", "project"]);
+  assert.ok(dd.items.length && dd.items.every((i) => i.id && ["event", "project", "action"].includes(i.kind) && "verified" in i && "needs_info" in i));
+  assert.equal(linkOf(orgId).status, "opened");
+  assert.equal(maskCheck(), true);
+  function maskCheck() { return G("maskEmail_")("nathan@example.org") === "na•••@example.org"; }
+  const LCo = linkOf("mycc", "coalition");
+  const gc = get(LCo.token).data;
+  assert.equal(gc.kind, "coalition"); assert.equal(gc.org.kind, "coalition"); assert.equal(gc.org.id, "mycc");
+  assert.deepEqual(Object.keys(gc.org).sort(), ["abbrev", "description", "focus_tags", "geographic_scope", "id", "kind", "name", "social_links", "topic_tags", "website"]);
+  assert.ok(gc.items.some((i) => i.id === "mycc_e_call_1004" && i.kind === "event"), "coalition-tagged events are its items");
+  assert.ok(gc.items.every((i) => ctx.readAll_().events.concat(ctx.readAll_().projects, ctx.readAll_().actions).find((r) => r.id === i.id).coalition_id === "mycc"));
+  assert.equal(gc.pointPeople.length, 1, "the coalition's existing point person (Editors coalition_ids)");
+  assert.match(get("0".repeat(32)).error, /doesn't work/);
+  assert.equal(get("nope").ok, false);
+
+  // old ?confirm= links: a short "moved" page with a link to the new address
+  const moved = ctx.doGet({ parameter: { confirm: L.token } }).html;
+  assert.match(moved, /This page has moved/);
+  assert.ok(moved.includes('target="_top"') && moved.includes('href="' + PAGE + "?t=" + L.token + '"'));
+  assert.ok(!/href=/.test(ctx.doGet({ parameter: { confirm: "x<y" } }).html), "no link for a bad token");
+
+  // one editor at a time
+  const cl = post({ action: "claim", token: L.token, sid: A, name: "Ann" });
+  assert.deepEqual(J({ ...cl, draft: null }), { ok: true, editor: true, draft: null, draftAt: "", submittedAt: "" });
+  assert.equal(cacheTtl["lock:" + L.token], 150, "lock lasts 150 s");
+  const cl2 = post({ action: "claim", token: L.token, sid: B, name: "Bob" });
+  assert.equal(cl2.ok, true); assert.equal(cl2.editor, false); assert.equal(cl2.heldBy, "Ann"); assert.ok(cl2.since);
+  assert.equal(post({ action: "claim", token: L.token, sid: A, name: "Ann" }).editor, true, "the holder can claim again");
+
+  // autosave: ping with state writes the shared draft, without personal details
   const who = { name: "Pat Point", email: "Pat@Example.org", phone: "617-555-0142", best: "Text" };
-  G("confirmSave")(L.token, { who, items: { [evs[0].id]: { kind: "event", decision: "approve", fields: {} } } });
-  assert.equal(linkRows().find((r) => r.org_id === orgId).status, "saved for later");
-  assert.equal(JSON.parse(linkRows().find((r) => r.org_id === orgId).draft).who, undefined, "no personal details in the shared draft");
-  assert.match(linkRows().find((r) => r.org_id === orgId).notes, /last saved by pat@example.org/);
-  // holds: one person at a time; the second can ask; the first sees the request and hands it over
-  assert.deepEqual(J(G("confirmHold")(L.token, evs[0].id, who)), { ok: true });
-  const other = { name: "Sam Second", email: "sam@example.org" };
-  const busy = G("confirmHold")(L.token, evs[0].id, other);
-  assert.equal(busy.ok, false); assert.equal(busy.heldBy, "Pat Point");
-  G("confirmAsk")(L.token, evs[0].id, other);
-  assert.deepEqual(J(G("confirmPing")(L.token, who, [evs[0].id]).holds[evs[0].id]), { mine: true, requests: ["Sam Second"] });
-  assert.deepEqual(J(G("confirmPing")(L.token, other, [evs[0].id]).holds[evs[0].id]), { heldBy: "Pat Point" });
-  G("confirmRelease")(L.token, evs[0].id, who);
-  assert.equal(G("confirmHold")(L.token, evs[0].id, other).ok, true);
-  G("confirmRelease")(L.token, evs[0].id, other);
-  // submit: approve one event with an edit, remove another (if any), edit the org; someone else's item is ignored
-  const second = evs.find((e) => e.host_org_id === orgId && e.id !== evs[0].id);
+  const state = { who, others: [{ name: "Sam Second", email: "sam@example.org", phone: "", best: "" }], org: { decision: "approve", fields: { description: "Draft text" } }, items: {} };
+  const pg = post({ action: "ping", token: L.token, sid: A, name: "Ann", state, draftAt: "" });
+  assert.equal(pg.ok, true); assert.equal(pg.editor, true); assert.ok(pg.savedAt);
+  const stored = JSON.parse(linkOf(orgId).draft);
+  assert.equal(stored.who, undefined); assert.equal(stored.others, undefined);
+  assert.equal(stored.org.fields.description, "Draft text");
+  assert.ok(!linkOf(orgId).draft.includes("617-555-0142") && !linkOf(orgId).draft.includes("sam@example.org"), "no personal details in the shared draft");
+  assert.equal(linkOf(orgId).status, "in progress", "autosave is not Save for later");
+  assert.equal(linkOf(orgId).notes, "", "autosave leaves notes alone");
+  assert.equal(linkOf(orgId).saved_at, pg.savedAt);
+  assert.equal(post({ action: "ping", token: L.token, sid: A, name: "Ann" }).savedAt, undefined, "no state, no save");
+  // viewers see the editor's work, and only when it changed
+  const vp = post({ action: "ping", token: L.token, sid: B, name: "Bob", draftAt: "" });
+  assert.equal(vp.editor, false); assert.equal(vp.heldBy, "Ann"); assert.equal(vp.lost, false); assert.equal(vp.draftAt, pg.savedAt);
+  assert.equal(vp.draft.org.fields.description, "Draft text");
+  assert.equal("draft" in post({ action: "ping", token: L.token, sid: B, name: "Bob", draftAt: pg.savedAt }), false);
+  // not the holder: save and submit are refused
+  // Nov 20: partial work emails the team once per 6 hours per group (the autosave above already did)
+  const prog = mail.filter((m) => /is reviewing their information/.test(m.subject));
+  assert.equal(prog.length, 1, "one progress email for the first save");
+  assert.match(prog[0].body, /approved/); assert.equal(prog[0].to, "admin1@example.org,admin2@example.org,admin3@example.org");
+  const rs = post({ action: "save", token: L.token, sid: B, state });
+  assert.equal(mail.filter((m) => /is reviewing their information/.test(m.subject)).length, 1, "not again within 6 hours");
+  // ALERT_EMAIL sends to the team inbox only; a low quota skips alerts so confirmation emails still go
+  {
+    const fake = { rec: { token: "f".repeat(32), org_name: "Test Group" } }, n = () => mail.filter((m) => /Test Group is reviewing/.test(m.subject));
+    props.ALERT_EMAIL = "team@example.org";
+    mailQuota.left = 20; ctx.confirmProgressAlert_(fake, state, "x@example.org", true);
+    assert.equal(n().length, 0, "skipped when the quota is low");
+    mailQuota.left = 100; ctx.confirmProgressAlert_(fake, state, "x@example.org", false);
+    assert.equal(n().length, 1); assert.equal(n()[0].to, "team@example.org"); assert.match(n()[0].body, /Save for later/);
+    ctx.confirmProgressAlert_(fake, state, "x@example.org", true);
+    assert.equal(n().length, 1, "once per 6 hours");
+    delete props.ALERT_EMAIL; delete cache["alerted:" + "f".repeat(32)];
+  }
+  assert.equal(rs.ok, false); assert.match(rs.error, /Ann is editing this page now\. Press Take over/);
+  const rsub = post({ action: "submit", token: L.token, sid: B, state, baseSubmittedAt: "" });
+  assert.equal(rsub.ok, false); assert.match(rsub.error, /Ann is editing/);
+  assert.equal(linkOf(orgId).status, "in progress");
+
+  // take over: Bob gets the latest draft, Ann hears she lost it
+  const to = post({ action: "takeover", token: L.token, sid: B, name: "Bob" });
+  assert.equal(to.editor, true); assert.equal(to.draft.org.fields.description, "Draft text"); assert.equal(to.draftAt, pg.savedAt);
+  assert.match(linkOf(orgId).notes, /^taken over by Bob at /);
+  const ap = post({ action: "ping", token: L.token, sid: A, name: "Ann", state: { org: { decision: "", fields: {} }, items: {} }, draftAt: pg.savedAt });
+  assert.equal(ap.editor, false); assert.equal(ap.lost, true); assert.equal(ap.heldBy, "Bob");
+  assert.equal(JSON.parse(linkOf(orgId).draft).org.fields.description, "Draft text", "a viewer's ping never saves");
+  assert.equal(post({ action: "save", token: L.token, sid: B, state }).ok, true, "the holder can save");
+  assert.equal(linkOf(orgId).status, "saved for later"); assert.match(linkOf(orgId).notes, /last saved by pat@example.org/);
+  // release frees the lock only for its holder
+  post({ action: "release", token: L.token, sid: A });
+  assert.equal(post({ action: "claim", token: L.token, sid: A, name: "Ann" }).editor, false);
+  assert.deepEqual(J(post({ action: "release", token: L.token, sid: B })), { ok: true });
+  // when the lock runs out: quietly retaken if nothing changed since, lost if someone saved meanwhile
+  const savedNow = linkOf(orgId).saved_at;
+  assert.equal(post({ action: "ping", token: L.token, sid: A, name: "Ann", draftAt: savedNow }).editor, true, "retaken after the lock expired");
+  delete cache["lock:" + L.token];
+  const stale = post({ action: "ping", token: L.token, sid: B, name: "Bob", draftAt: "2000-01-01T00:00:00.000Z" });
+  assert.equal(stale.editor, false); assert.equal(stale.lost, true);
+  assert.equal(post({ action: "ping", token: "f".repeat(32), sid: A }).gone, true);
+  post({ action: "release", token: L.token, sid: A });
+
+  // submit: the submitter and two more point people (pending, with emails); best cleared without a phone
+  assert.equal(G("confirmWho_")({ name: "X", email: "x@example.org", best: "Text" }).best, "", "no phone, no best way");
+  assert.equal(G("confirmWho_")({ name: "X", email: "x@example.org", phone: "617-555-0142", best: "Text" }).best, "Text");
+  assert.throws(() => G("confirmWho_")({ name: "X", email: "x@example.org", phone: "call me maybe" }), /phone/);
+  const second = evs.find((e) => e.host_org_id === orgId);
   const foreign = evs.find((e) => e.host_org_id !== orgId);
   const items = {
-    [evs[0].id]: { kind: "event", decision: "approve", fields: { name: "Renamed by the group", date: "2026-11-20T18:30", link: "example.org/x", hidden: "TRUE" } },
+    [second.id]: { kind: "event", decision: "approve", fields: { name: "Renamed by the group", date: "2026-11-20T18:30", link: "example.org/x", hidden: "TRUE", free_food: true, recurrence: "Every Tuesday", location: "Natick Common", online: false } },
     [foreign.id]: { kind: "event", decision: "remove" },
+    // new items from the + buttons (Nov 17 redesign)
+    new_1: { kind: "event", decision: "approve", fields: { name: "Brand new teach-in", date: "2026-12-05T18:00", link: "example.org/teach-in", hidden: "TRUE" } },
+    new_2: { kind: "action", role: true, decision: "approve", fields: { name: "Volunteer photographer", description: "Take photos at our events.", urgency: "HIGH", skills_needed: "photography, editing" } },
+    new_5: { kind: "project", decision: "approve", fields: { name: "Community solar push", status: "paused", help_wanted: false, location: "Online" } },
+    new_3: { kind: "project", decision: "approve", fields: { description: "No name, so not added" } },
+    new_4: { kind: "project", decision: "remove", fields: { name: "Changed my mind" } },
   };
-  if (second) items[second.id] = { kind: "event", decision: "remove" };
+  const st = {
+    who, org: { decision: "approve", fields: { description: "Checked by the group", abbrev: "EXG", type: "Not a slug!", youth_serving: true, topic_tags: "youth, energy", social_links: "https://www.instagram.com/example_group, bsky.app/profile/example.bsky.social" } }, items,
+    others: [{ name: "Sam Second", email: "Sam@Example.org", phone: "", best: "Email" }, { name: "Tina Third", email: "tina@example.org", phone: "617-555-0143", best: "Phone call" }, { name: "", email: "", phone: "" }],
+  };
+  // an incomplete extra person stops everything (nothing half-applied)
+  const badOther = post({ action: "submit", token: L.token, sid: A, state: { ...st, others: [{ name: "", email: "z@example.org" }] }, baseSubmittedAt: "" });
+  assert.equal(badOther.ok, false); assert.match(badOther.error, /name of the other point person/);
+  assert.ok(!ctx.readAll_().events.find((e) => e.id === second.id).verified || ctx.readAll_().events.find((e) => e.id === second.id).name !== "Renamed by the group");
   const before = mail.length;
-  const res = G("confirmSubmit")(L.token, { who, org: { decision: "approve", fields: { description: "Checked by the group" } }, items });
-  const ev = () => ctx.readAll_().events;
-  const e0 = ev().find((e) => e.id === evs[0].id);
-  assert.equal(e0.name, "Renamed by the group");
-  assert.equal(e0.date, "2026-11-20T18:30:00");
-  assert.equal(e0.link, "https://example.org/x");
+  const res = post({ action: "submit", token: L.token, sid: A, state: { ...st, feedback: "  A filter for youth groups would help us.  " }, baseSubmittedAt: "" });
+  assert.equal(res.ok, true); assert.match(res.summary, /approved/); assert.ok(res.submittedAt);
+  // ideas or comments (Nov 17): one Feedback row, and the team's alert email quotes it
+  const fbRows = ctx.ss_().getSheetByName("Feedback").getDataRange().getValues();
+  const fbHead = fbRows[0], fbLast = fbRows[fbRows.length - 1];
+  assert.equal(fbLast[fbHead.indexOf("type")], "Confirmation page");
+  assert.equal(fbLast[fbHead.indexOf("message")], "A filter for youth groups would help us.");
+  assert.ok(mail.slice(before).some((m) => /A filter for youth groups/.test(JSON.stringify(m))), "alert email includes the feedback");
+  const ne = ctx.readAll_().events.find((e) => e.name === "Brand new teach-in");
+  assert.ok(ne && ne.host_org_id === orgId && ctx.isTrue_(ne.verified) && !ctx.isTrue_(ne.hidden), "new event added for this group");
+  assert.equal(ne.date, "2026-12-05T18:00:00"); assert.equal(ne.link, "https://example.org/teach-in");
+  const nr = ctx.readAll_().actions.find((a) => a.name === "Volunteer photographer");
+  assert.ok(nr && nr.host_org_id === orgId && nr.kind === "role", "new volunteer role added");
+  assert.ok(!ctx.readAll_().projects.some((x) => x.name === "Changed my mind" || x.description === "No name, so not added"), "unnamed or removed new items are skipped");
+  assert.match(res.summary, /3 added/);
+  // round 4 (Nov 19): more fields; yes/no as TRUE/FALSE, fixed lists checked, org type must be a slug
+  assert.equal(nr.urgency, "high"); assert.equal(nr.skills_needed, "photography, editing");
+  const np = ctx.readAll_().projects.find((x) => x.name === "Community solar push");
+  assert.ok(np && np.status === "active" && String(np.help_wanted).toUpperCase() === "FALSE", "unknown status dropped (new projects default to active); help_wanted saved");
+  const og = ctx.readAll_().orgs.find((o) => o.id === orgId);
+  assert.equal(og.abbrev, "EXG"); assert.ok(ctx.isTrue_(og.youth_serving)); assert.equal(og.topic_tags, "youth, energy"); assert.notEqual(og.type, "Not a slug!");
+  assert.ok(get(L.token).data.items.some((i) => i.kind === "action" && i.role === true && i.name === "Volunteer photographer"), "roles are marked for the page");
+  const e0 = ctx.readAll_().events.find((e) => e.id === second.id);
+  assert.equal(e0.name, "Renamed by the group"); assert.equal(e0.date, "2026-11-20T18:30:00"); assert.equal(e0.link, "https://example.org/x");
   assert.ok(ctx.isTrue_(e0.verified)); assert.ok(!ctx.isTrue_(e0.hidden), "only listed fields can change");
-  assert.ok(!ctx.isTrue_(ev().find((e) => e.id === foreign.id).hidden), "another group's item is untouched");
-  if (second) assert.ok(ctx.isTrue_(ev().find((e) => e.id === second.id).hidden));
+  assert.ok(ctx.isTrue_(e0.free_food)); assert.equal(e0.recurrence, "Every Tuesday");
+  assert.ok(Math.abs(Number(e0.lat) - 42.2834) < 1e-3, "a changed location moves the pin");
+  assert.ok(!ctx.isTrue_(ctx.readAll_().events.find((e) => e.id === foreign.id).hidden), "another group's item is untouched");
   assert.equal(ctx.readAll_().orgs.find((o) => o.id === orgId).description, "Checked by the group");
-  assert.equal(linkRows().find((r) => r.org_id === orgId).status, "submitted");
-  assert.equal(linkRows().find((r) => r.org_id === orgId).draft, "");
-  assert.ok(log().some((l) => l.form === "Confirmation screen" && l.record_id === evs[0].id));
-  // the submitter is now a pending point person, sent a confirmation email; admins were told
-  const ed = ctx.readAll_().editors.find((r) => String(r.email).toLowerCase() === "pat@example.org");
-  assert.ok(ed && ctx.isPending_(ed) && ctx.list_(ed.org_ids).includes(orgId));
-  assert.match(String(ed.notes), /phone: 617-555-0142/); assert.match(String(ed.notes), /best way to reach: Text/);
-  assert.ok(!JSON.stringify(ctx.buildDataFile_(ctx.readAll_(), "now")).includes("617-555-0142"), "phone never in the public feed");
-  assert.ok(!JSON.stringify(G("confirmData_")(G("linkRow_")(L.token).rec, ctx.readAll_())).includes("617-555-0142"), "nor on the confirmation page");
-  assert.throws(() => G("confirmWho_")({ name: "X", email: "x@example.org", phone: "call me maybe" }), /phone/);
-  assert.ok(mail.slice(before).some((m) => m.to === "pat@example.org"));
+  // social media links (Nov 13): saved to the group's row and sent to the map
+  assert.equal(ctx.readAll_().orgs.find((o) => o.id === orgId).social_links, "https://www.instagram.com/example_group, bsky.app/profile/example.bsky.social");
+  assert.equal(JSON.parse(ctx.doGet({ parameter: {} }).getContent()).organizations.find((o) => o.id === orgId).social_links, "https://www.instagram.com/example_group, bsky.app/profile/example.bsky.social");
+  assert.equal(linkOf(orgId).status, "submitted"); assert.equal(linkOf(orgId).draft, ""); assert.equal(linkOf(orgId).submitted_at, res.submittedAt);
+  assert.equal(readLockFor(L.token), null, "submit frees the lock");
+  function readLockFor(t) { return cache["lock:" + t] || null; }
+  assert.ok(log().some((l) => l.form === "Confirmation screen" && l.record_id === second.id));
+  const eds = ctx.readAll_().editors, edOf = (e) => eds.find((r) => String(r.email).toLowerCase() === e);
+  for (const e of ["pat@example.org", "sam@example.org", "tina@example.org"]) {
+    assert.ok(edOf(e) && ctx.isPending_(edOf(e)) && ctx.list_(edOf(e).org_ids).includes(orgId), e + " pending point person");
+    assert.ok(mail.slice(before).some((m) => m.to === e && /confirm your email/.test(m.subject) && m.body.includes(PAGE + "?verify=")), e + " got a verification email");
+  }
+  assert.match(String(edOf("pat@example.org").notes), /phone: 617-555-0142; best way to reach: Text/);
+  assert.ok(!/best way to reach/.test(String(edOf("sam@example.org").notes)), "best cleared without a phone");
+  assert.match(String(edOf("tina@example.org").notes), /best way to reach: Phone call/);
+  assert.equal(G("pointPeopleOf_")(orgId, eds).length, 3);
+  assert.ok(log().some((l) => l.email === "sam@example.org" && l.status === "added" && /another point person/.test(l.changes)));
+  assert.ok(res.lines.some((l) => /sam@example.org added as another point person/.test(l)));
   assert.ok(mail.slice(before).some((m) => /checked their information/.test(m.subject)));
-  assert.match(res.summary, /approved/);
-  // at most three point people per group
-  for (const n of [2, 3, 4]) G("confirmSubmit")(L.token, { who: { name: "P" + n, email: "p" + n + "@example.org" }, items: {} });
-  const pps = G("pointPeopleOf_")(orgId, ctx.readAll_().editors).map((p) => p.email);
-  assert.ok(pps.length <= 3 && !pps.includes("p4@example.org"), "no fourth point person");
-  assert.throws(() => G("confirmSubmit")(L.token, { who: { name: "", email: "x@example.org" } }), /name/);
+  const full = JSON.stringify(get(L.token));
+  assert.ok(!full.includes("617-555-014") && !full.includes("sam@example.org"), "no phones or full emails on the page data");
+  assert.ok(!JSON.stringify(ctx.buildDataFile_(ctx.readAll_(), "now")).includes("617-555-0142"), "phone never in the public feed");
+
+  // first submit wins: a page built on the old version is refused
+  const late = post({ action: "submit", token: L.token, sid: C, state: st, baseSubmittedAt: "" });
+  assert.equal(late.ok, false); assert.equal(late.conflict, true);
+  assert.match(late.error, /^Pat Point already submitted this page at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\. Reload/);
+  assert.ok(!late.error.includes("example.org"));
+  // with the current version it goes through; the group is full, and someone already on file is not overwritten
+  const before2 = mail.length;
+  const res2 = post({ action: "submit", token: L.token, sid: C, baseSubmittedAt: res.submittedAt,
+    state: { who: { name: "Pat Point", email: "pat@example.org" }, items: {},
+      others: [{ name: "Not Sam", email: "sam@example.org", phone: "617-555-0999", best: "Text" }, { name: "Una Unlucky", email: "una@example.org" }] } });
+  assert.equal(res2.ok, true);
+  assert.equal(String(edOf("sam@example.org").name), "Sam Second");
+  assert.equal(String(ctx.readAll_().editors.find((r) => r.email === "sam@example.org").name), "Sam Second", "existing details not overwritten");
+  assert.ok(!/0999/.test(String(ctx.readAll_().editors.find((r) => r.email === "sam@example.org").notes)));
+  assert.ok(res2.lines.some((l) => /sam@example.org .*already a point person/.test(l)));
+  assert.ok(res2.lines.some((l) => /una@example.org not added.*already has 3/.test(l)));
+  assert.ok(!ctx.readAll_().editors.some((r) => r.email === "una@example.org"), "cap of three");
+  assert.ok(!mail.slice(before2).some((m) => m.to === "una@example.org"));
+  assert.ok(log().some((l) => l.email === "una@example.org" && l.status === "not added" && l.flag === "FULL"));
+  assert.ok(log().some((l) => l.email === "sam@example.org" && l.status === "skipped"));
+  // an out-of-date page whose lock ran out is not handed the lock back: it is told the page was submitted
+  delete cache["lock:" + L.token];
+  const staleP = post({ action: "ping", token: L.token, sid: A, name: "Ann", draftAt: "", baseSubmittedAt: "" });
+  assert.equal(staleP.editor, false); assert.equal(staleP.submittedAt, res2.submittedAt); assert.equal(cache["lock:" + L.token], undefined, "no lock for a stale page");
+  // the verification link works through the page's API
+  const tok = /\?verify=([0-9a-f]+)/.exec(mail.find((m) => m.to === "tina@example.org" && /confirm your email/.test(m.subject)).body)[1];
+  const vr = post({ action: "verify", verify: tok });
+  assert.equal(vr.ok, true); assert.match(vr.message, /confirmed/);
+  assert.equal(ctx.readAll_().editors.find((r) => r.email === "tina@example.org").role, "editor");
+
+  // round 3 (Nov 17): change type with the tag, and point people for one item
+  {
+    const all0 = ctx.readAll_();
+    const ev = all0.events.find((e) => e.host_org_id === orgId && !ctx.isTrue_(e.hidden) && e.name !== "Brand new teach-in");
+    const role = all0.actions.find((a) => a.name === "Volunteer photographer");
+    const r3 = post({ action: "submit", token: L.token, sid: C, baseSubmittedAt: res2.submittedAt, state: {
+      who: { name: "Pat Point", email: "pat@example.org" }, others: [],
+      items: {
+        [ev.id]: { kind: "event", decision: "approve", newType: "project", fields: { description: "Really an ongoing campaign" } },
+        [role.id]: { kind: "action", decision: "approve", newType: "action", fields: {} },
+        new_1: { kind: "event", decision: "approve", fields: { name: "Winter teach-in" } },
+      },
+      itemPeople: {
+        new_1: [{ name: "Ivy Item", email: "ivy@example.org", phone: "", best: "", scope: "item" }],
+        [role.id]: [{ name: "Ivy Item", email: "ivy@example.org", scope: "item" }, { name: "Gus Group", email: "gus@example.org", scope: "group" }],
+      },
+    } });
+    assert.equal(r3.ok, true, JSON.stringify(r3)); assert.match(r3.summary, /1 moved to another type/);
+    const all1 = ctx.readAll_();
+    assert.ok(ctx.isTrue_(all1.events.find((e) => e.id === ev.id).hidden), "old event row hidden");
+    const np = all1.projects.find((x) => x.name === ev.name && x.host_org_id === orgId);
+    assert.ok(np && np.description === "Really an ongoing campaign" && ctx.isTrue_(np.verified) && np.status === "active", "moved to Projects");
+    assert.equal(all1.actions.find((a) => a.id === role.id).kind, "task", "volunteer role → action is the kind column");
+    const winter = all1.events.find((e) => e.name === "Winter teach-in");
+    const ivy = all1.editors.find((r) => r.email === "ivy@example.org");
+    assert.ok(ivy && ctx.isPending_(ivy) && ctx.list_(ivy.item_ids).includes(winter.id) && ctx.list_(ivy.item_ids).includes(role.id) && !String(ivy.org_ids || ""), "item point person, pending, items only");
+    assert.ok(mail.some((m) => m.to === "ivy@example.org" && /Winter teach-in|Volunteer photographer/.test(m.body)), "verification names the item");
+    assert.ok(!all1.editors.some((r) => r.email === "gus@example.org"), "group full: Gus not added");
+    assert.ok(r3.lines.some((l) => /gus@example.org not added/.test(l)));
+    // the page shows item point people (masked); item people never go into the shared draft
+    assert.ok(get(L.token).data.items.some((i) => i.id === role.id && i.pointPeople.some((p) => p.name === "Ivy Item" && p.pending && !p.email.includes("ivy@"))));
+    G("saveDraft_")(ctx.linkRow_(L.token), { org: {}, items: {}, itemPeople: { x: [{ email: "secret@example.org" }] } });
+    assert.ok(!linkOf(orgId).draft.includes("secret@example.org"));
+    // once confirmed, an item point person may edit that item, but nothing else
+    ctx.writeFields_(ctx.ss_().getSheetByName("Editors"), ctx.readTable_(ctx.ss_().getSheetByName("Editors")).headers, ivy._row, { role: "editor" });
+    const perms = ctx.permissionsFor_("ivy@example.org", ctx.readAll_().editors);
+    assert.ok(perms.items[winter.id] && !perms.orgs[orgId]);
+    const tgt = (id) => ({ isNew: false, id, record: {}, owners: { orgs: [orgId], coalitions: [] }, newOwners: { orgs: [], coalitions: [] } });
+    assert.equal(ctx.authorize_("ivy@example.org", "event", {}, tgt(winter.id), ctx.readAll_()).ok, true);
+    assert.equal(ctx.authorize_("ivy@example.org", "event", {}, tgt(ev.id), ctx.readAll_()).ok, false);    res2.submittedAt = r3.submittedAt; // later checks build on the latest submission
+  }
+
+  // a coalition: its card and its tagged items, not another coalition's
+  const cstate = (extra) => ({ who: { name: "Cora Coalition", email: "cora@example.org" }, org: { decision: "approve", fields: { description: "A coalition of youth groups", website: "mycc.example.org", geographic_scope: "Statewide", hidden: "TRUE" } }, items: extra, others: [] });
+  const notMycc = ctx.readAll_().events.find((e) => e.id !== "mycc_e_call_1004" && e.coalition_id !== "mycc" && !ctx.isTrue_(e.hidden));
+  const cres = post({ action: "submit", token: LCo.token, sid: A, baseSubmittedAt: "", state: cstate({
+    mycc_e_call_1004: { kind: "event", decision: "approve", fields: { name: "MYCC call (checked)" } },
+    [notMycc.id]: { kind: "event", decision: "remove" },
+  }) });
+  assert.equal(cres.ok, true);
+  const co = ctx.readAll_().coalitions.find((c) => c.id === "mycc");
+  assert.equal(co.description, "A coalition of youth groups"); assert.equal(co.website, "https://mycc.example.org"); assert.equal(co.geographic_scope, "Statewide");
+  assert.notEqual(co.hidden, "TRUE");
+  const ce = ctx.readAll_().events.find((e) => e.id === "mycc_e_call_1004");
+  assert.equal(ce.name, "MYCC call (checked)"); assert.ok(ctx.isTrue_(ce.verified));
+  assert.ok(!ctx.isTrue_(ctx.readAll_().events.find((e) => e.id === notMycc.id).hidden), "another coalition's item is untouched");
+  assert.ok(log().some((l) => l.form === "Confirmation screen" && l.record_type === "coalition" && l.record_id === "mycc" && /description/.test(l.changes)));
+  const cora = ctx.readAll_().editors.find((r) => r.email === "cora@example.org");
+  assert.ok(cora && ctx.isPending_(cora) && ctx.list_(cora.coalition_ids).includes("mycc") && !String(cora.org_ids), "coalition point person");
+  assert.equal(G("pointPeopleOf_")("mycc", ctx.readAll_().editors, "coalition").length, 2);
+  assert.equal(G("pointPeopleOf_")("mycc", ctx.readAll_().editors).length, 0, "org lookups don't see coalition ids");
+  assert.ok(mail.some((m) => m.to === "cora@example.org" && m.body.includes(PAGE + "?verify=")));
+  assert.equal(linkOf("mycc", "coalition").status, "submitted");
+  // round 7: a group's street address moves its pin (and comes back on the page)
+  const rPin = post({ action: "submit", token: L.token, sid: C, baseSubmittedAt: res2.submittedAt, state: { who: { name: "Pat Point", email: "pat@example.org" }, others: [], org: { decision: "approve", fields: { hq_address: "Natick Common, Natick" } }, items: {} } });
+  assert.equal(rPin.ok, true, JSON.stringify(rPin));
+  const pinned = ctx.readAll_().orgs.find((o) => o.id === orgId);
+  assert.equal(pinned.hq_address, "Natick Common, Natick"); assert.equal(Number(pinned.lat), 42.2834); assert.equal(Number(pinned.lng), -71.3495);
+  res2.submittedAt = rPin.submittedAt;
+  // Nov 20: a new action with a place gets a pin, and its location/online/contact reach the map's data
+  const rAct = post({ action: "submit", token: L.token, sid: C, baseSubmittedAt: res2.submittedAt, state: { who: { name: "Pat Point", email: "pat@example.org" }, others: [], org: { decision: "approve", fields: {} }, items: { new_9: { kind: "action", decision: "approve", fields: { name: "Testify at town meeting", location: "Natick Common", public_contact: "pat@example.org" } } } } });
+  assert.equal(rAct.ok, true, JSON.stringify(rAct));
+  const act = ctx.readAll_().actions.find((a) => a.name === "Testify at town meeting");
+  assert.ok(act, "action saved"); assert.equal(act.location, "Natick Common"); assert.equal(Number(act.lat), 42.2834); assert.equal(act.public_contact, "pat@example.org");
+  res2.submittedAt = rAct.submittedAt;
+  // round 7: "Someone else" is the point person, so the visitor isn't added
+  const cres2 = post({ action: "submit", token: LCo.token, sid: A, baseSubmittedAt: cres.submittedAt, state: { ...cstate({}), who: { name: "Quinn Checker", email: "quinn@example.org" }, selfPP: false, others: [{ name: "Rae Lead", email: "rae@example.org", phone: "", best: "" }] } });
+  assert.equal(cres2.ok, true, JSON.stringify(cres2));
+  assert.ok(!ctx.readAll_().editors.some((r) => r.email === "quinn@example.org"), "the visitor isn't a point person");
+  assert.ok(ctx.readAll_().editors.some((r) => r.email === "rae@example.org" && ctx.list_(r.coalition_ids).includes("mycc")), "the person they named is");
+
+  // doPost never throws
+  const raw = (contents) => JSON.parse(ctx.doPost({ postData: { contents } }).getContent());
+  assert.equal(raw("{not json").ok, false); assert.match(raw("{not json").error, /could not be read/);
+  assert.equal(raw("[]").ok, false); assert.equal(raw("").ok, false);
+  assert.equal(JSON.parse(ctx.doPost({}).getContent()).ok, false);
+  assert.match(post({ action: "claim", token: "short", sid: A }).error, /doesn't work/);
+  assert.match(post({ action: "claim", token: "0".repeat(32), sid: A }).error, /doesn't work/);
+  assert.equal(post({ action: "ping", token: "0".repeat(32), sid: A }).gone, true);
+  assert.equal(post({ action: "claim", token: L.token, sid: "zz" }).ok, false);
+  assert.equal(post({ action: "nope", token: L.token, sid: A }).ok, false);
+  assert.equal(post({ action: "submit", token: L.token, sid: A, baseSubmittedAt: res2.submittedAt, state: { who: { name: "", email: "x@example.org" } } }).ok, false);
+  assert.match(post({ action: "submit", token: L.token, sid: A, baseSubmittedAt: res2.submittedAt, state: { who: { name: "", email: "x@example.org" } } }).error, /name/);
+  assert.equal(post({ action: "verify", verify: "zz" }).ok, true);
+  // speed (Nov 20): pages come from the script cache; saves drop them; the warm-up rebuilds them and writes opened_at
+  for (const k of Object.keys(cache)) if (/^(cdata|cdirty|opened):/.test(k)) delete cache[k];
+  const fresh = get(L.token).data;
+  assert.ok(cache["cdata:" + L.token], "a visit keeps the page ready");
+  const cached = JSON.parse(cache["cdata:" + L.token]); cached.title = "FROM CACHE"; cache["cdata:" + L.token] = JSON.stringify(cached);
+  assert.equal(get(L.token).data.title, "FROM CACHE", "the next visit is served from the cache");
+  post({ action: "claim", token: L.token, sid: A, name: "Pat" });
+  post({ action: "save", token: L.token, sid: A, state: { who: { name: "Pat", email: "pat@example.org" }, org: { decision: "", fields: {} }, items: {} } });
+  assert.equal(cache["cdata:" + L.token], undefined, "a save drops the ready page"); assert.ok(cache["cdirty:" + L.token]);
+  assert.equal(get(L.token).data.title, fresh.title, "rebuilt from the sheet after a save");
+  assert.equal(cache["cdirty:" + L.token], undefined);
+  post({ action: "release", token: L.token, sid: A });
+  for (const k of Object.keys(cache)) if (/^cdata:/.test(k)) delete cache[k];
+  const L2 = ctx.readTable_(ctx.linksSheet_()).rows.find((r) => r.token && r.token !== L.token && !r.opened_at);
+  assert.ok(L2, "another unopened link to warm");
+  {
+    cache["opened:" + L2.token] = "2026-11-20T10:00:00.000Z";
+    const built = G("warmConfirmPages")();
+    assert.ok(built > 1, "warm-up builds every link's page");
+    assert.ok(cache["cdata:" + L2.token]);
+    assert.equal(ctx.readTable_(ctx.linksSheet_()).rows.find((r) => r.token === L2.token).opened_at, "2026-11-20T10:00:00.000Z", "opened_at written from the cache flag");
+  }
   delete props.LINKS_SHEET_ID;
   console.log("confirmation screen OK");
+}
+
+// 10) sign-in on the map (SignIn.gs): Google, "Confirm with email" login links, sessions, the sender setting
+{
+  const post = (b) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(b) } }).getContent());
+  const exp = String(Math.floor(Date.now() / 1000) + 3600);
+  const cred = (c) => c.repeat(120);
+  const infos = {
+    [cred("a")]: { aud: "cid.apps.googleusercontent.com", iss: "https://accounts.google.com", email: "Point@BLS.org", email_verified: "true", exp },
+    [cred("b")]: { aud: "someone-else", iss: "https://accounts.google.com", email: "point@bls.org", email_verified: "true", exp },
+    [cred("c")]: { aud: "cid.apps.googleusercontent.com", iss: "https://accounts.google.com", email: "point@bls.org", email_verified: "false", exp },
+    [cred("d")]: { aud: "cid.apps.googleusercontent.com", iss: "https://evil.example", email: "point@bls.org", email_verified: "true", exp },
+  };
+  ctx.UrlFetchApp = { fetch: (url) => {
+    const info = infos[decodeURIComponent(url.split("id_token=")[1])];
+    return { getResponseCode: () => (info ? 200 : 400), getContentText: () => JSON.stringify(info || { error: "invalid_token" }) };
+  } };
+  delete props.GOOGLE_CLIENT_ID;
+  assert.match(post({ action: "google", credential: cred("a") }).error, /isn't set up/);
+  props.GOOGLE_CLIENT_ID = "cid.apps.googleusercontent.com";
+  for (const c of ["b", "c", "d", "z"]) assert.equal(post({ action: "google", credential: cred(c) }).ok, false, "rejected token " + c);
+  assert.equal(post({ action: "google", credential: "short" }).ok, false);
+  const g = post({ action: "google", credential: cred("a") });
+  assert.ok(g.ok); assert.equal(g.email, "point@bls.org"); assert.equal(g.how, "google");
+  assert.ok(Date.parse(g.expires) - Date.now() > 29.9 * 864e5, "30-day session");
+  assert.ok(props.SESSION_SECRET, "secret made on first use");
+
+  // signed in, own group: saved straight away, Change Log says it came from the map
+  const ev = (name, host) => ({ [Q.whichEvent]: NEW_EVENT, [Q.hostOrg]: host, [Q.eventName]: name, [Q.eventDate]: "2026-12-01" });
+  let r = post({ action: "submitForm", session: g.session, kind: "event", answers: ev("Signed-in event", BLS) });
+  assert.ok(r.ok); assert.equal(r.status, "live");
+  assert.ok(ctx.readAll_().events.some((e) => e.name === "Signed-in event" && e.host_org_id === "boston_latin_school_youthcan"));
+  assert.ok(log().some((l) => l.record_name === "Signed-in event" && /on the map, Google sign-in/.test(l.form)));
+  // another group: Needs Review, and the site is told this email isn't that group's point person
+  const other = orig.organizations.find((o) => o.id !== "boston_latin_school_youthcan" && orig.organizations.filter((x) => x.name === o.name).length === 1);
+  r = post({ action: "submitForm", session: g.session, kind: "event", answers: ev("Not my group event", other.name) });
+  assert.ok(r.ok); assert.equal(r.status, "review"); assert.equal(r.notOnFile, true);
+  assert.match(r.message, /isn't registered with a point person for this group/);
+  assert.match(review().slice(-1)[0].reason, /^UNAUTHORIZED/); assert.match(review().slice(-1)[0].form, /on the map/);
+  assert.ok(!ctx.readAll_().events.some((e) => e.name === "Not my group event"));
+  // the script's own internal fields can't be set from the site
+  const mycc0 = J(ctx.readAll_().coalitions.find((c) => c.id === "mycc"));
+  r = post({ action: "submitForm", session: g.session, kind: "org", answers: { [Q.whichOrg]: BLS, __coalition_id: "mycc", groupKind: "coalition", [Q.orgDesc]: "Edited while signed in" } });
+  assert.equal(r.status, "live");
+  assert.equal(ctx.readAll_().orgs.find((o) => o.id === "boston_latin_school_youthcan").description, "Edited while signed in");
+  assert.deepStrictEqual(J(ctx.readAll_().coalitions.find((c) => c.id === "mycc")), mycc0);
+  assert.equal(post({ action: "submitForm", session: g.session, kind: "feedback", answers: { [Q.fbMessage]: "x" } }).ok, false);
+  assert.equal(post({ action: "submitForm", session: g.session, kind: "event", answers: { [Q.eventName]: "no which" } }).ok, false);
+  // altered or expired sessions are refused
+  const sig = g.session.split(".")[1];
+  const forged = Buffer.from(JSON.stringify({ e: "admin1@example.org", x: Date.now() + 1e9, h: "google" })).toString("base64url") + "." + sig;
+  assert.equal(post({ action: "submitForm", session: forged, kind: "event", answers: ev("Forged", BLS) }).signedOut, true);
+  const oldPayload = ctx.b64_(JSON.stringify({ e: "point@bls.org", x: Date.now() - 1000, h: "google" }));
+  assert.equal(post({ action: "submitForm", session: oldPayload + "." + ctx.signature_(oldPayload), kind: "event", answers: ev("Expired", BLS) }).signedOut, true);
+  assert.equal(post({ action: "submitForm", kind: "event", answers: ev("No session", BLS) }).signedOut, true);
+  assert.ok(!ctx.readAll_().events.some((e) => /^(Forged|Expired|No session)$/.test(e.name)));
+
+  // "Confirm with email", on file: a 15-minute link to the map; pressing Log in signs in and sends the waiting form
+  mail.length = 0;
+  r = post({ action: "emailLink", email: " Lead@MYCC.org ", kind: "event", answers: { [Q.whichEvent]: NEW_EVENT, [Q.coalition]: MYCC, [Q.eventName]: "Emailed event", [Q.eventDate]: "2026-12-02" } });
+  assert.ok(r.ok); assert.match(r.message, /If lead@mycc\.org belongs to a point person/);
+  const m = mail.find((x) => x.to === "lead@mycc.org");
+  assert.ok(m && m.body.includes("https://ma.climateorgmap.earth/?login="), "link to the map's home page");
+  assert.equal(m.opts.name, G("REGION").title);
+  const tok = /\?login=([0-9a-f]{32})/.exec(m.body)[1];
+  assert.equal(cacheTtl["LOGIN_" + tok], 900, "15 minutes");
+  assert.ok(!ctx.readAll_().events.some((e) => e.name === "Emailed event"), "nothing saved before the link is used");
+  const li = post({ action: "login", token: tok });
+  assert.ok(li.ok); assert.equal(li.email, "lead@mycc.org"); assert.equal(li.how, "email"); assert.equal(li.result.status, "live");
+  assert.ok(ctx.readAll_().events.some((e) => e.name === "Emailed event" && e.coalition_id === "mycc"));
+  assert.ok(log().some((l) => l.record_name === "Emailed event" && /on the map, email link/.test(l.form)));
+  assert.match(post({ action: "login", token: tok }).error, /expired or was already used/, "one use");
+  assert.equal(post({ action: "login", token: "nope" }).ok, false);
+  // sign in only (top right): no form waiting
+  mail.length = 0;
+  assert.ok(post({ action: "emailLink", email: "point@bls.org" }).ok);
+  const tok2 = /\?login=([0-9a-f]{32})/.exec(mail.find((x) => x.to === "point@bls.org").body)[1];
+  const li2 = post({ action: "login", token: tok2 });
+  assert.ok(li2.ok && li2.session && !li2.result);
+  // an expired link
+  mail.length = 0;
+  post({ action: "emailLink", email: "admin1@example.org" });
+  const tok3 = /\?login=([0-9a-f]{32})/.exec(mail.find((x) => x.to === "admin1@example.org").body)[1];
+  cache["LOGIN_" + tok3] = JSON.stringify({ ...JSON.parse(cache["LOGIN_" + tok3]), exp: Date.now() - 1 });
+  assert.equal(post({ action: "login", token: tok3 }).ok, false);
+
+  // not on file: the same message, no email to that address, held in Needs Review with no email attached
+  mail.length = 0;
+  r = post({ action: "emailLink", email: "stranger@yahoo.com", kind: "event", answers: ev("Stranger event", BLS) });
+  assert.ok(r.ok); assert.match(r.message, /If stranger@yahoo\.com belongs to a point person/);
+  assert.equal(mail.filter((x) => x.to === "stranger@yahoo.com").length, 0);
+  const held = review().slice(-1)[0];
+  assert.equal(held.email, ""); assert.equal(JSON.parse(held.payload).email, "", "never applied automatically for that address");
+  assert.match(held.reason, /typed email \(not confirmed\): stranger@yahoo\.com/);
+  assert.ok(!ctx.readAll_().events.some((e) => e.name === "Stranger event"));
+  // at most 3 links per address per 15 minutes; a bad address is refused
+  assert.ok(post({ action: "emailLink", email: "stranger@yahoo.com" }).ok);
+  assert.ok(post({ action: "emailLink", email: "stranger@yahoo.com" }).ok);
+  assert.match(post({ action: "emailLink", email: "stranger@yahoo.com" }).error, /already sent/);
+  assert.match(post({ action: "emailLink", email: "not-an-email" }).error, /valid email/);
+  assert.equal(post({ action: "emailLink", email: "x@example.org", kind: "event", answers: "junk" }).ok, false);
+
+  // the sender (MAIL_FROM): a verified "Send mail as" address of the deploying account, else replies go to it
+  const gmail = [];
+  ctx.GmailApp = { getAliases: () => ["Team@Example.org"], sendEmail: (to, subject, body, opts) => gmail.push({ to, opts }) };
+  props.MAIL_FROM = "team@example.org"; props.MAIL_NAME = "MA Climate Map team";
+  ctx.sendMail_("x@example.org", "s", "b");
+  assert.equal(gmail[0].opts.from, "team@example.org"); assert.equal(gmail[0].opts.name, "MA Climate Map team"); assert.equal(gmail[0].opts.replyTo, "team@example.org");
+  mail.length = 0; props.MAIL_FROM = "not-an-alias@example.org";
+  ctx.sendMail_("x@example.org", "s", "b");
+  assert.equal(gmail.length, 1); assert.equal(mail[0].opts.replyTo, "not-an-alias@example.org"); assert.ok(!mail[0].opts.from);
+  delete props.MAIL_FROM; delete props.MAIL_NAME; delete ctx.GmailApp;
+
+  // the map's Feedback button: no sign-in, saved to the Feedback tab
+  const fbRows = () => ctx.readTable_(ctx.ss_().getSheetByName("Feedback")).rows;
+  const before = fbRows().length;
+  r = post({ action: "feedback", message: "  Search misses SCJC  ", email: "", page: "Network map" });
+  assert.ok(r.ok); assert.match(r.message, /straight to the map team/);
+  const fb = fbRows().slice(-1)[0];
+  assert.equal(fbRows().length, before + 1); assert.equal(fb.message, "Search misses SCJC"); assert.equal(fb.area, "Network map"); assert.equal(fb.status, "new"); assert.equal(fb.email, "");
+  assert.ok(post({ action: "feedback", message: "hi", email: "me@example.org" }).ok);
+  assert.equal(fbRows().slice(-1)[0].email, "me@example.org"); assert.equal(fbRows().slice(-1)[0].ok_to_follow_up, "Yes");
+  assert.match(post({ action: "feedback", message: "   " }).error, /write a note/);
+  assert.match(post({ action: "feedback", message: "x", email: "nope" }).error, /doesn't look right/);
+  const n0 = fbRows().length;
+  assert.ok(post({ action: "feedback", message: "spam", website: "http://x" }).ok); assert.equal(fbRows().length, n0, "honeypot: nothing kept");
+  // chat alert: an email right away, to the deploying account (or FEEDBACK_ALERT_EMAIL), Reply-To the sender
+  let m0 = mail.length;
+  assert.ok(post({ action: "feedback", message: "Can my group join?", email: "asker@example.org", page: "Network map" }).ok);
+  let alert = mail.slice(m0).find((m) => /New chat message/.test(m.subject));
+  assert.ok(alert, "chat alert sent"); assert.equal(alert.to, "deployer@example.org"); assert.equal(alert.opts.replyTo, "asker@example.org,deployer@example.org");
+  assert.match(alert.subject, /Can my group join\?/); assert.match(alert.body, /Can my group join\?/); assert.match(alert.body, /Network map/);
+  props.FEEDBACK_ALERT_EMAIL = "a@example.org, b@example.org";
+  m0 = mail.length;
+  assert.ok(post({ action: "feedback", message: "No email here", email: "" }).ok);
+  alert = mail.slice(m0).find((m) => /New chat message/.test(m.subject));
+  assert.equal(alert.to, "a@example.org,b@example.org"); assert.match(alert.body, /No email left/);
+  assert.equal(alert.opts.replyTo, "a@example.org,b@example.org", "no sender email: replies stay with the team");
+  m0 = mail.length;
+  assert.ok(post({ action: "feedback", message: "Team thread?", email: "Q@example.org" }).ok);
+  alert = mail.slice(m0).find((m) => /New chat message/.test(m.subject));
+  assert.equal(alert.to, "a@example.org,b@example.org"); assert.equal(alert.opts.replyTo, "Q@example.org,a@example.org,b@example.org", "Reply-To: sender + whole team");
+  assert.equal(G("chatReplyTo_")("a@example.org", ["A@example.org", "b@example.org"]), "a@example.org,b@example.org", "no repeats");
+  m0 = mail.length;
+  post({ action: "feedback", message: "spam", website: "http://x" });
+  assert.equal(mail.length, m0, "honeypot: no alert");
+  delete props.FEEDBACK_ALERT_EMAIL;
+  console.log("sign-in OK");
+}
+
+// ---- 13. a group's "last updated" follows its events, projects and actions (Dec 6)
+{
+  assert.equal(G("laterDate_")("2026-12-06T00:00:00Z", "2026-09-25T00:00:00Z"), true);
+  assert.equal(G("laterDate_")("2026-09-01T00:00:00Z", "2026-09-25T00:00:00Z"), false, "never moves a date back");
+  assert.equal(G("laterDate_")("2026-12-06T00:00:00Z", ""), true);
+  const ids = J(G("groupIdsOf_")([{ host_org_id: "a" }, { coalition_id: "c" }, null, { host_org_id: "b", coalition_id: "" }]));
+  assert.deepEqual(ids, { orgs: { a: true, b: true }, coalitions: { c: true } });
+  const log = [
+    { status: "updated", record_type: "event", record_id: "ev_1", timestamp: "2026-11-20T10:00:00Z" },
+    { status: "added", record_type: "project", record_id: "pr_1", timestamp: "2026-12-01T10:00:00Z" },
+    { status: "no changes", record_type: "organization", record_id: "a", timestamp: "2026-12-05T10:00:00Z" },
+    { status: "updated", record_type: "org", record_id: "a", timestamp: "2026-11-01T10:00:00Z" },
+    { status: "updated", record_type: "coalition", record_id: "c", timestamp: "2026-10-01T10:00:00Z" },
+  ];
+  const owner = { ev_1: { host_org_id: "a" }, pr_1: { coalition_id: "c" } };
+  const got = J(G("groupDatesFromLog_")(log, owner));
+  assert.deepEqual(got, { orgs: { a: "2026-11-20T10:00:00Z" }, coalitions: { c: "2026-12-01T10:00:00Z" } });
+  // a real save: editing an event moves its host org's date, and only that org's
+  const tbl = (n) => ctx.readTable_(ctx.ss_().getSheetByName(n)).rows;
+  const ev = tbl("Events").find((r) => r.host_org_id && !r.coalition_id);
+  assert.ok(ev, "fixture has an org-hosted event");
+  const before = J(tbl("Organizations").map((r) => [r.id, String(r.last_activity)]));
+  const res = ctx.upsert_("Events", "event", "[" + ev.id + "]", "", { name: String(ev.name) + " (changed)" });
+  assert.equal(res.action, "updated");
+  const after = tbl("Organizations").map((r) => [r.id, String(r.last_activity)]);
+  after.forEach(([id, d], i) => {
+    if (id === ev.host_org_id) assert.notEqual(d, before[i][1], "host org date moved");
+    else assert.equal(d, before[i][1], "other orgs untouched: " + id);
+  });
+  console.log("group dates OK");
+}
+
+// The map's org form (src/quickform.ts, Dec 10): "＋ Add … as a new organization" sends NEW_ORG, which must match the
+// sheet script's; from an email that isn't on file it waits in Needs Review and nothing is added.
+{
+  const src = fs.readFileSync(path.join(ROOT, "src/quickform.ts"), "utf8");
+  assert.ok(src.includes(`export const NEW_ORG = ${JSON.stringify(G("NEW_ORG"))};`), "NEW_ORG in src/quickform.ts matches Code.gs");
+  const post = (b) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(b) } }).getContent());
+  const orgsBefore = ctx.readAll_().orgs.length;
+  const r = post({ action: "emailLink", email: "new-group@example.com", kind: "org", answers: { [Q.whichOrg]: G("NEW_ORG"), [Q.orgName]: "Brand New Climate Group", [Q.website]: "https://new.example.org" } });
+  assert.ok(r.ok);
+  const held = review().slice(-1)[0];
+  assert.match(held.reason, /new organization/i);
+  assert.equal(ctx.readAll_().orgs.length, orgsBefore, "nothing added before the team approves");
+  console.log("new org from the map form OK");
+}
+
+// Dec 10 (Nathan: "allow ppl to sign up with just email and no Google"): a new org sent from the map with an email that
+// isn't on file waits in Needs Review; an admin can approve it, and that email becomes a pending point person with a link
+// to confirm (it can edit nothing until then).
+{
+  const post = (b) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(b) } }).getContent());
+  const r = post({ action: "emailLink", email: "Founder@NewGroup.org", kind: "org", answers: { [Q.whichOrg]: G("NEW_ORG"), [Q.orgName]: "Email Only Climate Group", [Q.website]: "https://emailonly.example.org" } });
+  assert.ok(r.ok);
+  const idx = book["Needs Review"].length - 1;
+  const held = review().at(-1);
+  assert.match(held.reason, /^NEW ORG — a new organization from an email not on file/);
+  assert.equal(JSON.parse(held.payload).typedEmail, "founder@newgroup.org");
+  assert.ok(!data().organizations.find((o) => o.name === "Email Only Climate Group"), "nothing added before approval");
+  const mailsBefore = mail.length;
+  book["Needs Review"][idx][approveCol - 1] = true;
+  ctx.onReviewEdit({ range: sheet("Needs Review").getRange(idx + 1, approveCol), user: { getEmail: () => "admin2@example.org" } });
+  const org = data().organizations.find((o) => o.name === "Email Only Climate Group");
+  assert.ok(org, "added once an admin approves");
+  assert.equal(review().at(-1).status, "approved");
+  const ed = book["Editors"].find((row) => row[0] === "founder@newgroup.org");
+  assert.ok(ed, "typed email is on the Editors tab");
+  assert.match(String(ed[1]), /^pending/, "as pending until they confirm");
+  assert.ok(mail.slice(mailsBefore).some((m) => m.to === "founder@newgroup.org" && /confirm your email/.test(m.subject)), "confirm link sent");
+  console.log("new org by email only, approved by the team OK");
 }

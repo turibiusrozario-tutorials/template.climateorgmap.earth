@@ -1,3 +1,4 @@
+import { openQuickForm } from "./quickform";
 import { REGION } from "./region.config";
 import { recurrenceLabel } from "./recurrence";
 import type {
@@ -10,10 +11,10 @@ import type {
   DataFile,
 } from "./types";
 import { initials, relTime, fmtEventTime, shownType } from "./util";
-import { contactLinks, itemButtons, joinLine } from "./links";
+import { contactLinks, itemButtons, joinLine, socialLinks, niceDay } from "./links";
 import { h, clear } from "./dom";
 import { staleNotice } from "./notice";
-import { formUrl } from "./fab";
+import { writeToTeam } from "./fab";
 import { sectorById } from "./sectors";
 import { moneyDetails } from "./money";
 import { orgProjects, orgEvents, orgActions } from "./owners";
@@ -160,11 +161,14 @@ export function createDrawer(
       if (o.profile?.geo_precision === "approx") tags.appendChild(h("span", { class: "tag" }, "Approximate location"));
       for (const t of o.topic_tags || []) tags.appendChild(h("span", { class: "tag" }, prettifyTag(t)));
       if (tags.childNodes.length) head.appendChild(tags);
-      const edit = formUrl("org", node);
-      if (edit) {
-        head.appendChild(
-          h("a", { class: "edit-link", href: edit, target: "_blank", rel: "noopener" }, "✎ Update this organization's info"),
-        );
+      // Dec 6: the map's own form, not the Google Form ("take out the google form links"). Sector layers aren't in the
+      // sheet, so there's nothing to edit; maps without their own sheet open the note to the map team instead.
+      if (!(node as { sector?: string }).sector) {
+        const btn = h("button", { type: "button", class: "edit-link" }, "✎ Update this organization's info");
+        btn.addEventListener("click", () => {
+          if (!currentMap.editable || !openQuickForm("org", node)) writeToTeam("Update this organization's info");
+        });
+        head.appendChild(btn);
       }
       head.appendChild(
         h(
@@ -255,7 +259,8 @@ export function createDrawer(
       } else if (activeTab === "about") {
         renderOrgAbout(body, o);
         // Connections live at the end of About (they used to be a fifth tab that wrapped the tab row).
-        body.appendChild(h("div", { class: "section-label" }, "Connections"));
+        // Dec 6 (Nathan): "you can take out the "connections" header in the org detail view-- it's unnecessary".
+        // Its own lists (Coalitions, Works with) keep their headings.
         renderCoalitionList(body, o);
         body.appendChild(h("div", { class: "section-label" }, "Suggested connections"));
         renderSuggestions(body, o);
@@ -439,7 +444,7 @@ export function createDrawer(
         { class: "coalition-link" },
         h("div", { class: "dot", style: `background:#9ca3af;opacity:${0.4 + l.weight * 0.15}` }),
         h("div", {}, h("div", { class: "name", style: "font-size:13px" }, o.name),
-          h("div", { class: "sub", style: "font-size:11px;color:#6b7280" }, FREQ[l.frequency] || l.frequency)),
+          h("div", { class: "sub", style: "font-size:11px;color:var(--text-faint)" }, FREQ[l.frequency] || l.frequency)),
       );
       row.addEventListener("click", () => cb.onOrgClick?.(otherId));
       body.appendChild(row);
@@ -468,7 +473,7 @@ export function createDrawer(
           h("div", { class: "name", style: "font-size:13px" }, c.name),
           h(
             "div",
-            { class: "sub", style: "font-size:11px;color:#6b7280" },
+            { class: "sub", style: "font-size:11px;color:var(--text-faint)" },
             `${c.member_count} member ${c.member_count === 1 ? "group" : "groups"}`,
           ),
         ),
@@ -488,6 +493,7 @@ export function createDrawer(
     row("Geographic scope", c.geographic_scope ? c.geographic_scope[0].toUpperCase() + c.geographic_scope.slice(1) : "");
     row("Description", c.description);
     row("Website", c.website ? h("a", { class: "org-website", href: c.website, target: "_blank", rel: "noopener noreferrer" }, c.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")) : undefined);
+    row("Social media", c.social_links ? socialLinks(c.social_links) : undefined);
     row("Focus", c.focus_tags.length ? c.focus_tags.map(prettifyTag).join(", ") : "");
     const members = c.member_ids.map((id) => data.organizations.find((o) => o.id === id)).filter((o): o is Organization => !!o)
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -505,18 +511,16 @@ export function createDrawer(
       if (value === undefined || value === null || value === "") return;
       body.appendChild(h("div", { class: "item" }, h("div", { class: "name" }, name), h("div", { class: "desc" }, value)));
     };
-    const score = (v?: number) => (v === undefined ? undefined : `${v} / 4`);
     const p = org.profile || {};
     row("Type", shownType(org.type));
     row("Geographic focus", org.geographic_focus);
     row("Description", org.description);
     row("Website", org.website ? h("a", { class: "org-website", href: org.website, target: "_blank", rel: "noopener noreferrer" }, org.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")) : undefined);
+    row("Social media", org.social_links ? socialLinks(org.social_links) : undefined);
     row("Contact", org.public_contact ? contactLinks(org.public_contact) : undefined);
     row("Active membership", p.membership_size);
-    row("EJ / frontline focus", score(p.ej_focus));
-    row("Grassroots power", score(p.grassroots));
-    row("Policy writing", score(p.policy_expertise));
-    row("“In the building”", score(p.in_building));
+    // Dec 6 (Nathan): "let's not show these numbers" (the 1-4 scores for EJ / frontline focus, grassroots power,
+    // policy writing and "in the building"). The scores stay in the data; they're just not shown.
     const md = moneyDetails(org.id, (id) => orgsById.get(id)?.name ?? (id.endsWith("_hub_legislature") ? "the Oregon Legislature" : id), (id) => cb.onOrgClick?.(id));
     if (md) body.appendChild(md);
     if (!body.childNodes.length) body.appendChild(h("div", { class: "empty" }, "No details yet."));
@@ -663,14 +667,14 @@ export function createDrawer(
       row("When", fmtEventTime(e.date, e.end, e.recurrence));
       if (e.recurrence) row("Repeats", recurrenceLabel(e.recurrence));
     }
-    const loc = kind === "event" ? e.location : kind === "project" ? p.location : "";
+    const loc = kind === "event" ? e.location : kind === "project" ? p.location : a.location || "";
     if (loc) {
       const online = /^online/i.test(loc) || (kind === "event" && e.online);
       row("Where", online ? loc : h("span", {}, loc, " · ",
         h("a", { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`, target: "_blank", rel: "noopener noreferrer" }, "Open in maps ↗")));
-    } else if (kind === "event" && e.online) row("Where", "Online");
+    } else if ((kind === "event" && e.online) || (kind === "action" && a.online)) row("Where", "Online");
     if (kind === "action") {
-      if (a.deadline) row("Deadline", a.deadline);
+      if (a.deadline) row("Deadline", niceDay(a.deadline));
       if (a.urgency) row("Urgency", a.urgency);
       if (a.skills_needed?.length) row("Skills that help", a.skills_needed.join(", "));
     }

@@ -1,5 +1,8 @@
 import "./styles.css";
 import { displayControls, initDisplay, largePrint, onDisplayChange } from "./display";
+import { initCrashNotes } from "./crashnotes";
+
+initCrashNotes(); // Dec 6: only with ?debug=1, for the iPhone group-tap crash
 
 initDisplay();
 import type { Action, CoalitionEvent, DataFile, GraphNode, Project, Thought } from "./types";
@@ -11,16 +14,19 @@ import { createDrawer } from "./drawer";
 import { findItem, showItemCard, setCardActions } from "./itemcard";
 import { createControls } from "./controls";
 import { h, clear } from "./dom";
-import { FORMS } from "./forms.config";
-import { webLogo } from "./weblogos";
+import { applyKindStyle } from "./kinds.config";
+applyKindStyle(); // item-type colours from kinds.config.ts
+import { webLogo, tinyLogo } from "./weblogos";
+import { createFeedbackButton, openFeedback } from "./feedbackbtn";
 import { createFab, setFormLabelData, setItemLabelData } from "./fab";
 import { setPrefillData } from "./prefill";
-import { applyLiveForms } from "./forms.live";
+import { applyMapChoices } from "./forms.live";
 import { LIVE_DATA_URL } from "./data.config";
 import { checkSources } from "./sourcecheck";
 import { lazyPage, preloadWhenQuiet } from "./lazypage";
 import { atFallback, geoCanLocate } from "./placed";
 import { setQuickFormData } from "./quickform";
+import { handleLoginLink } from "./auth";
 import { setupSidebarToggle, createMapLegend, captureLandText } from "./sidebar";
 
 captureLandText(); // before the loading screen goes away
@@ -71,7 +77,17 @@ async function main() {
   // The map's name at the top of the loading screen, and the welcome line while the data is on its way
   const bootTitle = document.querySelector<HTMLElement>("#boot .boot-title");
   if (bootTitle) bootTitle.textContent = currentMap.fullTitle;
-  {
+  // the page's one level-one heading: for screen readers only (the visible name is the gradient title in the top bar)
+  const pageTitle = document.getElementById("page-title");
+  if (pageTitle) pageTitle.textContent = currentMap.fullTitle;
+  // When the map reloads itself for newer data (applyLateUpdate), the small card says what's new instead of welcoming
+  // again, and skips the counts you just saw (Nathan picked Load 4B, 2026-12-02).
+  const quick = !!document.getElementById("boot")?.classList.contains("quick");
+  if (quick) {
+    let line = "";
+    try { line = sessionStorage.getItem(REFRESH_KEY) || ""; sessionStorage.removeItem(REFRESH_KEY); } catch { /* ignore */ }
+    bootDetail(line || REFRESH_FALLBACK);
+  } else {
     const WELCOME = ["Inviting everyone to a seat at the table\u2026", "Making room for every voice\u2026"];
     let v = 0;
     try { v = Number(localStorage.getItem("openthink.visits")) || 0; } catch { /* private mode */ }
@@ -99,12 +115,14 @@ async function main() {
   }
 
   bootWin.bootPhase?.("build"); // the bar's second stage follows the lines below
-  // The loading lines Nathan picked (2026-10-05): what is loading, then true counts from the data.
-  // Each line says what is loading, with its count running up on screen ("(1/25)" … "(25/25)", index.html)
-  const n = (label: string, count: number) => `Loading ${label} (${count}/${count})`;
-  bootDetail(n("coalitions", data.coalitions.length));
-  bootDetail(n("groups", data.organizations.length));
-  bootDetail(`Linking coalition memberships (${data.edges.length}/${data.edges.length})`);
+  // The loading lines: a warm verb, then a true count from the data (Nathan picked Load 2A, 2026-12-02).
+  // The first number in each line counts up on screen (countUp in index.html).
+  const n = (verb: string, count: number, label: string) => `${verb} ${count} ${label}\u2026`;
+  if (!quick) {
+    bootDetail(n("Gathering", data.coalitions.length, "coalitions"));
+    bootDetail(n("Meeting", data.organizations.length, "groups"));
+    bootDetail(n("Linking", data.edges.length, "coalition memberships"));
+  }
   await attachThoughts(data);
   // Sector layers (Map settings → Social justice) that this browser has switched on.
   const sectorsOn = await attachSectors(data, currentMap.id);
@@ -115,7 +133,7 @@ async function main() {
   for (const g of groups) g.logo = webLogo(g.logo); // small WebP copies (src/weblogos.ts)
   const bridges = data.organizations.filter((o) => (o.coalition_ids?.length || 0) > 1).length;
   const facts: string[] = [];
-  if (bridges) facts.push(`Finding groups that work across coalitions (${bridges}/${bridges})`);
+  if (bridges) facts.push(n("Finding", bridges, "groups that work across coalitions"));
   // "Connecting N groups across N towns": each placed group goes to its nearest town centre (the map's states' town lists)
   if (currentMap.geo.length) {
     try {
@@ -135,7 +153,7 @@ async function main() {
         }
         if (best && Math.sqrt(bd) < 0.08) { towns.add(best); placed++; } // within ~9 km of a town centre
       }
-      if (towns.size > 1) facts.push(`Connecting ${placed} groups across towns (${towns.size}/${towns.size})`);
+      if (towns.size > 1) facts.push(n("Connecting", placed, `groups across ${towns.size} towns`));
     } catch {
       /* no towns list: skip this line */
     }
@@ -146,19 +164,20 @@ async function main() {
     return t >= now - 12 * 3600e3 && t <= now + days * 864e5;
   }).length;
   const week = eventsWithin(7), month = eventsWithin(30);
-  if (week) facts.push(n("events this week", week));
-  if (month) facts.push(n("events in the next 30 days", month));
+  if (week) facts.push(n("Finding", week, week === 1 ? "event this week" : "events this week"));
+  if (month) facts.push(n("Finding", month, month === 1 ? "event in the next 30 days" : "events in the next 30 days"));
   const projectsNow = groups.flatMap((g) => g.projects || []).filter((p) => (p.status || "active") === "active").length;
-  if (projectsNow) facts.push(n("projects underway", projectsNow));
+  if (projectsNow) facts.push(n("Finding", projectsNow, projectsNow === 1 ? "project underway" : "projects underway"));
   const today = new Date().toISOString().slice(0, 10);
   const acts = groups.flatMap((g) => g.actions || []).filter((a) => !a.deadline || a.deadline >= today);
   const roles = acts.filter((a) => a.kind === "role").length;
-  if (acts.length - roles) facts.push(n("actions you can take", acts.length - roles));
-  if (roles) facts.push(n("volunteer opportunities", roles));
+  if (acts.length - roles) facts.push(n("Finding", acts.length - roles, acts.length - roles === 1 ? "action you can take" : "actions you can take"));
+  if (roles) facts.push(n("Finding", roles, roles === 1 ? "volunteer opportunity" : "volunteer opportunities"));
   // a different order each visit, so a quick load still shows something new
   for (let i = facts.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [facts[i], facts[j]] = [facts[j], facts[i]]; }
-  for (const f of facts) bootDetail(f);
-  const logosReady = preloadLogos(groups.map((g) => g.logo));
+  if (!quick) for (const f of facts) bootDetail(f);
+  // The map's first view uses the 32px copies for groups (graph.ts sharpens them later); coalitions are few and large.
+  const logosReady = preloadLogos([...data.coalitions.map((c) => c.logo), ...data.organizations.map((o) => tinyLogo(o.logo))]);
 
   let activeTab: TopTab = "map";
 
@@ -177,7 +196,11 @@ async function main() {
   );
 
   // ---- Shared content area (one of these is visible at a time) ----
-  const content = h("div", { class: "content" });
+  // <main>: the page's main landmark, so screen-reader users can jump past the top bar
+  const content = h("main", { class: "content" });
+  // the hidden level-one heading belongs inside <main> (index.html puts it outside until now)
+  const pageTitleEl = document.getElementById("page-title");
+  if (pageTitleEl) content.appendChild(pageTitleEl);
   // Make content fill the remaining space
   content.style.position = "relative";
   content.style.overflow = "hidden";
@@ -204,7 +227,7 @@ async function main() {
     style: "position:relative;overflow:hidden",
   });
   mapView.appendChild(graphContainer);
-  // Note at the top of the map (Nathan, Oct 29). The × hides it for this visit; drag it anywhere out of the way.
+  // Note on the map (Nathan, Oct 29): at the bottom, just above the legend and Reset view (Nov 6). The × hides it for this visit; drag it anywhere out of the way.
   let noteHidden = false;
   try { noteHidden = sessionStorage.getItem("openthink.devnote") === "1"; } catch { /* ignore */ }
   // A new map that isn't connected to its sheet yet (no dataUrl in map.config.ts) points to its setup checklist instead.
@@ -212,7 +235,8 @@ async function main() {
   if (!noteHidden || notSetUp) {
     const link = notSetUp
       ? h("a", { href: `${import.meta.env.BASE_URL}setup.html` }, "Open the setup checklist")
-      : h("a", { href: FORMS.feedback.url, target: "_blank", rel: "noopener" }, "please let us know");
+      : h("a", { href: "about#contact" }, "please let us know");
+    if (!notSetUp) link.addEventListener("click", (e) => { if (!(e as MouseEvent).metaKey && !(e as MouseEvent).ctrlKey && openFeedback("note at the bottom")) e.preventDefault(); });
     const close = h("button", { type: "button", class: "dev-note-x", "aria-label": "Hide this note", title: "Hide this note" }, "\u00d7");
     const note = h("div", { class: "dev-note", role: "note", title: "Drag to move" },
       notSetUp
@@ -242,7 +266,7 @@ async function main() {
       const w = note.offsetWidth, hh = note.offsetHeight;
       const x = Math.min(Math.max(0, e.clientX - box.left - drag.dx), Math.max(0, box.width - w));
       const y = Math.min(Math.max(0, e.clientY - box.top - drag.dy), Math.max(0, box.height - hh));
-      Object.assign(note.style, { left: `${x}px`, top: `${y}px`, right: "auto", width: `${w}px`, maxWidth: "none", transform: "none" });
+      Object.assign(note.style, { left: `${x}px`, top: `${y}px`, right: "auto", bottom: "auto", width: `${w}px`, maxWidth: "none", transform: "none" });
     });
     const drop = (e: PointerEvent) => {
       if (!drag || e.pointerId !== drag.id) return;
@@ -461,11 +485,16 @@ async function main() {
 
   // "+" button for proposing edits/additions through the forms (pre-filled from the open drawer)
   setFormLabelData(data.organizations);
-  if (currentMap.editable) applyLiveForms(data.forms); // the sheet's own form links (no copying them into the code)
+  if (currentMap.editable) applyMapChoices(data); // the form's coalition choices: this map's own
   setPrefillData(data);
   setQuickFormData(data);
   setItemLabelData([...data.coalitions, ...data.organizations]);
   // Sector groups aren't in the Google Sheet yet, so the forms aren't pre-filled with them.
+  // Feedback button, always on the map: straight to the team (src/feedbackbtn.ts)
+  createFeedbackButton(() => {
+    const cur = drawerApi?.current() as { name?: string } | null;
+    return [currentMap.name, activeTab, cur?.name].filter(Boolean).join(" · ");
+  });
   createFab(content, () => {
     const cur = drawerApi?.current() ?? null;
     return cur && (cur as { sector?: string }).sector ? null : cur;
@@ -474,6 +503,15 @@ async function main() {
   // Give the logos a moment so the map doesn't open on empty circles (they keep loading after that anyway).
   await Promise.race([logosReady, new Promise((r) => setTimeout(r, 1500))]);
   if (startTab !== "map" && !(startTab === "topics" && largePrint())) setTab(startTab, false);
+  // A link like …/?group=mycc opens the map zoomed in on that group, with its details open (Nov 19: the Group 1
+  // outreach emails link "<group> is already on the map" here for groups with 3 or more items).
+  const startGroup = new URLSearchParams(location.search).get("group");
+  if (startGroup) {
+    const c = data.coalitions.find((x) => x.id === startGroup);
+    const o = data.organizations.find((x) => x.id === startGroup);
+    const node: GraphNode | null = c ? { ...c, kind: "coalition" } : o ? { ...o, kind: "org" } : null;
+    if (node) locateOnMap(node);
+  }
   // Once the map is up and nobody is using the page for a moment, fetch the other pages in the background.
   preloadWhenQuiet([geoPage, eventsPage, orgsPage, projectsPage, actionsPage, topicsPage], 4000);
 
@@ -496,9 +534,32 @@ let lastErrBg: unknown = null;
  */
 let touched = false;
 for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) window.addEventListener(ev, () => { touched = true; }, { once: true, capture: true, passive: true });
-function applyLateUpdate() {
+const REFRESH_KEY = "openthink.refreshline";
+const REFRESH_FALLBACK = "Updating the map with the latest groups and events\u2026";
+/** The refresh card's line (Load 4B): what the newer data adds, e.g. "Adding 2 new events and 1 new group…". */
+function refreshLine(was: DataFile, now: DataFile): string {
+  const all = (d: DataFile) => [...d.coalitions, ...d.organizations];
+  // key-sorted, so the same group from the snapshot and from the sheet compares equal
+  const stable = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+  const before = new Map(all(was).map((g) => [g.id, stable(g)]));
+  const oldEvents = new Set(all(was).flatMap((g) => (g.events || []).map((e) => e.id)));
+  let groups = 0, events = 0, changed = 0;
+  for (const g of all(now)) {
+    const b = before.get(g.id);
+    if (b === undefined) groups++;
+    else if (b !== stable(g)) changed++;
+    for (const e of g.events || []) if (!oldEvents.has(e.id)) events++;
+  }
+  const count = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+  const parts = [events && count(events, "new event", "new events"), groups && count(groups, "new group", "new groups")].filter(Boolean);
+  if (parts.length) return `Adding ${parts.join(" and ")}\u2026`;
+  if (changed) return `Updating details for ${count(changed, "group", "groups")}\u2026`;
+  return REFRESH_FALLBACK;
+}
+function applyLateUpdate(was?: DataFile, now?: DataFile) {
   if (touched || document.visibilityState !== "visible") return;
   try { sessionStorage.setItem("openthink.quickboot", "1"); } catch { /* ignore */ }
+  try { if (was && now) sessionStorage.setItem(REFRESH_KEY, refreshLine(was, now)); } catch { /* ignore */ }
   location.reload();
 }
 
@@ -550,18 +611,32 @@ async function loadData(map: MapDef = currentMap): Promise<DataFile> {
       try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), data: d })); } catch { /* full */ }
       return d;
     });
-    // Wait a little for the live sheet even with a saved copy, so the newest data shows straight away most of the time.
-    const inTime = await Promise.race([live, new Promise<null>((r) => setTimeout(() => r(null), cached ? 3000 : 2500))]).catch(() => null);
-    if (inTime) return inTime;
-    let first: DataFile | null = cached;
-    if (!first) {
+    // With a saved copy there is no wait (Nov 12): the sheet takes 4 to 6 s, so a 3 s wait almost never won and only
+    // held the loading screen. The newer data still arrives by itself (applyLateUpdate).
+    // A first visit fetches the nightly snapshot at the same time (Nov 13): when it is under two days old it is shown
+    // straight away; otherwise the sheet gets up to 2.5 s as before.
+    const early = cached ? null : (async () => {
       for (const u of map.sources.filter((x) => x !== liveUrl)) {
-        try { first = await get(u, 8000); break; } catch (err) { lastErrBg = err; }
+        try { return await get(u, 8000); } catch (err) { lastErrBg = err; }
       }
+      return null;
+    })();
+    const recent = (d: DataFile | null) => !!d && Date.now() - Date.parse(d.generated_at || "") < 2 * 86400000;
+    const never = new Promise<never>(() => { /* stays pending */ });
+    const won = await Promise.race([
+      live.then((d) => ({ d, live: true })),
+      early ? early.then((d) => (recent(d) ? { d: d!, live: false } : never)) : never,
+      new Promise<null>((r) => setTimeout(() => r(null), cached ? 0 : 2500)),
+    ]).catch(() => null);
+    if (won?.live) return won.d;
+    let first: DataFile | null = won?.d ?? cached;
+    if (!first) {
+      first = early ? await early : null;
       if (!first) return live; // nothing else to show: wait for the sheet after all
     }
     const shownKey = strip(first);
-    live.then((d) => { if (strip(d) !== shownKey) applyLateUpdate(); }).catch(() => { /* offline: keep what is shown */ });
+    const shownCopy = JSON.parse(shownKey) as DataFile; // the map changes its own copy as it opens (thoughts, recurring dates)
+    live.then((d) => { if (strip(d) !== shownKey) applyLateUpdate(shownCopy, d); }).catch(() => { /* offline: keep what is shown */ });
     return first;
   }
   let lastErr: unknown = null;
@@ -640,4 +715,7 @@ async function attachThoughts(data: DataFile): Promise<void> {
   }
 }
 
-main().finally(() => requestAnimationFrame(() => requestAnimationFrame(hideBoot)));
+main().finally(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+  hideBoot();
+  handleLoginLink(); // a login link from "Confirm with email" (src/auth.ts)
+})));

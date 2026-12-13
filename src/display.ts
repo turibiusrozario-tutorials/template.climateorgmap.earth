@@ -148,16 +148,35 @@ export function accessibilityButton(): HTMLElement {
     switchRow("Large print", "Bigger text and buttons, fewer things on screen, simpler pages.", largePrint, setLargePrint),
     switchRow("Reduce motion", weakDevice() ? "On by default for this device: less movement and animation, lighter pages." : "Less movement and animation, and lighter pages for older phones and tablets.", lowPower, (v) => setLowPower(v)),
   );
+  // Dec 3 (Nathan, Access 1A and 2A): his words, capitalized, the whole phrase one link. It opens "Write to the map
+  // team" (feedbackbtn.ts) marked as being about accessibility, with an empty box.
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "a11y-more";
+  more.textContent = "Want to see more accessibility options here?  Let us know";
+  more.addEventListener("click", (e) => {
+    e.stopPropagation();
+    set(false);
+    window.dispatchEvent(new CustomEvent("openthink:feedback", {
+      detail: { from: "Accessibility panel", topic: { name: "Accessibility", ask: "Which option would help you?" } },
+    }));
+  });
+  panel.append(more);
   // The top bar scrolls sideways on small screens (overflow: auto), which clips anything popping out of it, so the
   // panel lives on <body> and is placed under the button each time it opens (Oct 24 bug: it opened invisibly).
   const place = () => {
     const r = b.getBoundingClientRect();
     panel.style.top = `${Math.round(r.bottom + 8)}px`;
-    panel.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`;
+    // Under the button, but always fully on screen (Nov 12 bug: on a phone the button sits mid-bar, so a panel
+    // lined up with its right edge ran off the left side).
+    const w = panel.offsetWidth || 300;
+    const right = Math.min(Math.round(window.innerWidth - r.right), window.innerWidth - w - 8);
+    panel.style.right = `${Math.max(8, right)}px`;
+    panel.style.maxHeight = `${Math.max(120, window.innerHeight - Math.round(r.bottom) - 16)}px`;
   };
   const set = (open: boolean) => {
+    panel.hidden = !open; // shown first, so place() can measure it
     if (open) place();
-    panel.hidden = !open;
     b.setAttribute("aria-expanded", String(open));
   };
   window.addEventListener("resize", () => { if (!panel.hidden) place(); });

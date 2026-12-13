@@ -72,7 +72,7 @@
       <p class="status" id="config-status"></p>
     </li>
     <li id="s-sheet">
-      <h2><span class="num">Steps 5–8</span> Google Sheet and forms <span class="pill" id="p-sheet">checking…</span></h2>
+      <h2><span class="num">Steps 5–8</span> Google Sheet <span class="pill" id="p-sheet">checking…</span></h2>
       <ul class="sub">
         <li><b>Step 5.</b> Open <a href="https://sheets.new" target="_blank" rel="noopener">sheets.new</a> (a blank Google Sheet) with the Google account that should own the map. Name it: click "Untitled spreadsheet" at the top left, e.g. "<span class="map-title">your map</span> data".</li>
         <li><b>Steps 6–7.</b> Copy the script: <button type="button" id="copy-script">Copy the sheet script</button> <span class="status" id="script-status"></span><br>
@@ -80,12 +80,12 @@
           <figure><img src="setup/extensions.svg" alt="Google Sheets menu bar: 1 Extensions, 2 Apps Script" loading="lazy"></figure>
           Click inside the code, select all (Ctrl+A, Mac ⌘A), paste (Ctrl+V, Mac ⌘V), and click <b>Save</b> (the disk icon above the code). Leave this tab open for step 9.
           <figure><img src="setup/editor.svg" alt="The Apps Script editor: 1 replace the code, 2 Save" loading="lazy"></figure></li>
-        <li><b>Step 8.</b> Go back to the sheet's tab and <b>reload it</b>. ⏳ After 5–10 seconds a <b>Climate Organization Map</b> menu appears after <b>Help</b> (it takes your map's name after setup). Click it → <b>Set up sheet + forms (run once)</b>.
-          <figure><img src="setup/menu.svg" alt="1 the Climate Organization Map menu after Help, 2 Set up sheet + forms" loading="lazy"></figure>
+        <li><b>Step 8.</b> Go back to the sheet's tab and <b>reload it</b>. ⏳ After 5–10 seconds a <b>Climate Organization Map</b> menu appears after <b>Help</b> (it takes your map's name after setup). Click it → <b>Set up sheet (run once)</b>.
+          <figure><img src="setup/menu.svg" alt="1 the Climate Organization Map menu after Help, 2 Set up sheet" loading="lazy"></figure>
           Google asks for permission: <b>OK</b> → choose your account → "Google hasn't verified this app": <b>Advanced</b> → <b>Go to Untitled project (unsafe)</b> → tick <b>Select all</b> → <b>Continue</b>. It's your own script; tick <b>Select all</b>, or setup fails partway.
           <figure><img src="setup/permissions.svg" alt="1 OK, 2 Advanced, 3 Go to Untitled project (unsafe), 4 Select all, 5 Continue" loading="lazy"></figure>
-          If nothing happens after <b>Continue</b>, click <b>Set up sheet + forms</b> again. It asks for this map's address (copy it from the top of this page) and your core team's emails (blank = just you).<br>
-          ⏳ <b>Then don't touch anything for 1–3 minutes.</b> A "Running script" box shows at the top while tabs and forms appear by themselves. It's done when a popup says "Built and shared with the core team…": click <b>OK</b>.</li>
+          If nothing happens after <b>Continue</b>, click <b>Set up sheet</b> again. It asks for this map's address (copy it from the top of this page) and your core team's emails (blank = just you).<br>
+          ⏳ <b>Then don't touch anything for up to a minute.</b> A "Running script" box shows at the top while the tabs appear by themselves. It's done when a popup says "The sheet is set up. Next, deploy it as a web app…": click <b>OK</b>.</li>
       </ul>
       <p class="status" id="sheet-status"></p>
     </li>
@@ -101,13 +101,14 @@
       <p class="status" id="data-status"></p>
     </li>
     <li id="s-forms">
-      <h2><span class="num">Step 11</span> Try the forms <span class="pill" id="p-forms">checking…</span></h2>
-      <p>Nothing to copy: the map reads the forms from the sheet. Open the map, press <b>+</b>, and add your first group. ⏳ As an admin, it shows about a minute after you submit (reload the map). Delete test rows in the sheet when you're done.</p>
+      <h2><span class="num">Step 11</span> Try the map's form <span class="pill" id="p-forms">checking…</span></h2>
+      <p>The map has its own form; there are no Google Forms. Open the map, press <b>+</b> → <b>Add or update an organization</b>, fill it in, and send it with one of your admin emails: the map emails you a sign-in link, and opening it sends the form. ⏳ As an admin, it shows about a minute later (reload the map). Someone not on the sheet's <b>Editors</b> tab waits in <b>Needs Review</b> instead. Delete test rows in the sheet when you're done.</p>
+      <p>Optional: a <b>Sign in with Google</b> button (see the README). <span class="status" id="google-status"></span></p>
       <p class="status" id="forms-status"></p>
     </li>
     <li id="s-script">
       <h2><span class="num">Later</span> Sheet script up to date <span class="pill" id="p-script">checking…</span></h2>
-      <p>After you get updates (GitHub: your repo → <b>Sync fork</b> → <b>Update branch</b>), the site may have a newer sheet script. To update the sheet: copy the script (step 7), paste it over <code>Code.gs</code>, Save, then <b>Deploy → Manage deployments → ✏️ → Version: New version → Deploy</b> (the URL stays the same), and run the menu's <b>Update the forms</b>.</p>
+      <p>After you get updates (GitHub: your repo → <b>Sync fork</b> → <b>Update branch</b>), the site may have a newer sheet script. To update the sheet: copy the script (step 7), paste it over <code>Code.gs</code>, Save, then <b>Deploy → Manage deployments → ✏️ → Version: New version → Deploy</b> (the URL stays the same).</p>
       <p class="status" id="script-check"></p>
     </li>
   </ol>
@@ -161,6 +162,7 @@
     if (/your state/i.test(r.title)) missing.push("the map's name (<code>title</code>)");
     if (!r.stateCode) missing.push("your state (<code>state</code>, e.g. \"WI\")");
     if (!r.hasLandAcknowledgement) missing.push("your land acknowledgement (<code>landAcknowledgement</code>)");
+    status("google-status", r.googleClientId ? "ok" : "", r.googleClientId ? "✓ On: <code>googleClientId</code> is set (the sheet reads it from this site: run the menu's <b>Connect to the map's website</b> after setting it)." : "Off: people sign in with an emailed link.");
     if (missing.length) { pill("p-config", "warn", "to do"); status("config-status", "warn", "Still to set: " + missing.join(", ") + "."); }
     else { pill("p-config", "ok", "done"); status("config-status", "ok", "✓ " + esc(r.title) + (r.stateName ? " · " + esc(r.stateName) + " · " + esc(r.timeZone) : "")); }
 
@@ -175,15 +177,13 @@
       pill("p-data", "ok", "done");
       var n = (d.organizations || []).length, c = (d.coalitions || []).length;
       status("data-status", "ok", "✓ The web app answers: " + n + " organization" + (n === 1 ? "" : "s") + ", " + c + " coalition" + (c === 1 ? "" : "s") + ".");
-      var links = d.forms && d.forms.links || {};
-      var names = { org: "Update your organization", event: "Add or edit an event", project: "Add or edit a project", action: "Add or edit an action", feedback: "Send feedback" };
-      var have = Object.keys(names).filter(function (k) { return links[k] && links[k].url; });
-      if (have.length) {
-        pill("p-forms", "ok", "done");
-        status("forms-status", "ok", "✓ " + have.map(function (k) { return '<a href="' + esc(links[k].url) + '" target="_blank" rel="noopener">' + names[k] + "</a>"; }).join(" · "));
+      // The map's own form sends to the web app (SignIn.gs, part of the sheet script since Dec 2026).
+      if (d.script_hash) {
+        pill("p-forms", "ok", "ready");
+        status("forms-status", "ok", "✓ The sheet script can take the map's form. Try it as above.");
       } else {
-        pill("p-forms", "warn", "to do");
-        status("forms-status", "warn", "The sheet sends no forms yet: run the menu's <b>Set up sheet + forms</b>, then <b>Deploy → Manage deployments → ✏️ → New version</b>.");
+        pill("p-forms", "warn", "update");
+        status("forms-status", "warn", "The sheet runs an older script that can't take the map's form yet: paste the script again (step 7), then <b>Deploy → Manage deployments → ✏️ → New version</b>.");
       }
       if (!d.script_hash) { pill("p-script", "warn", "old"); status("script-check", "warn", "The sheet runs an older script that doesn't say its version. Update it as above."); }
       else if (d.script_hash === r.scriptHash) { pill("p-script", "ok", "done"); status("script-check", "ok", "✓ The sheet runs the same script as this site."); }

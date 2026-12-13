@@ -1,25 +1,26 @@
-# Setup: sheet, forms, and website (about 15 minutes, once)
+# Setup: sheet and website (about 15 minutes, once)
 
 The short version is in the [README](../README.md#start-your-own-map-about-15-minutes); your site's `setup.html` checks each step. This page has the details.
 
 **How it fits together**
 - **Google Sheet ("<your map> data")** — the source of truth for the map. Only the core team can open it.
-- **Five Google Forms** — how point-people update their own org and add events/projects. They sign in with Google; the script checks their email against the **Editors** tab before changing anything.
+- **The map's own form** (the **+** button and every **Edit** button; since Dec 2026, no Google Forms for new maps) — how point-people update their own org and add events, projects and actions. They sign in on the map with an emailed link, or with Google if you add it ([below](#sign-in-on-the-map-nov-5)); the script checks their email against the **Editors** tab before changing anything. Sheets made before Dec 2026 keep their Google Forms working, and the menu items for them.
 - **Website (GitHub Pages)** — a static site that reads the sheet's public data live, with a nightly backup copy in the repo.
 
-| Form | Who can use it | What it changes |
+| On the map | Who can use it | What it changes |
 |---|---|---|
-| Update your organization | Point-people for that org, admins. Anyone can *propose* a new org (reviewed). | Name, abbreviation, type, description, town, HQ address or "remote", coalitions, topics, youth-serving, membership size, website, logo link, public contact, **which orgs you work with and how often**, or remove |
+| Add or update an organization | Point-people for that org, admins. Anyone can *propose* a new org (reviewed). | Name, abbreviation, type, description, town, HQ address or "remote", coalitions, topics, youth-serving, membership size, website, logo link, public contact, **which orgs you work with and how often**, or remove |
 | Add or edit an event | Point-people for the host org or coalition, admins | Org and/or coalition, name, description, date, time, whether it repeats, location, online?, topics, link, public contact, or remove |
 | Add or edit a project | Same as events | Org and/or coalition, name, description, status, skills needed, location, online?, topics, link, public contact, or remove |
 | Add or edit an action or volunteer opportunity | Same as events | Org and/or coalition, name, what people can do, type (take action / volunteer), urgency, deadline, skills, link, public contact, or remove |
-| Send feedback | Anyone, no sign-in | Goes to the Feedback tab |
+| Contact us (About page) and the chat button | Anyone, no sign-in | Goes to the Feedback tab and emails the admins (or `FEEDBACK_ALERT_EMAIL`) |
+| A group's review page (`confirm.html`) | Whoever has the group's private link | The group and all its items at once ([below](#group-confirmation-screen-oct-29-moved-nov-3)) |
 
 Every question is optional except "which one is this about?". Blank answers never overwrite anything.
 
 ## Access, review, and the Change Log
 
-- **Admins** (edit everything, approve reviews, get alerts): the core team. Their emails are kept out of the code: in the Apps Script editor, **Project settings → Script properties**, add `ADMIN_EMAILS` with the emails separated by commas. Editors-tab rows with role `admin` are admins too. **Set up sheet + forms** asks for them the first time. The map's name, state and pin box come from the site (`map.config.ts` → `<site>/region.json`); the menu's **Connect to the map's website** reads them again.
+- **Admins** (edit everything, approve reviews, get alerts): the core team. Their emails are kept out of the code: in the Apps Script editor, **Project settings → Script properties**, add `ADMIN_EMAILS` with the emails separated by commas. Editors-tab rows with role `admin` are admins too. **Set up sheet** asks for them the first time. The map's name, state and pin box come from the site (`map.config.ts` → `<site>/region.json`); the menu's **Connect to the map's website** reads them again.
 - **Point-people**: add a row on the **Editors** tab — their email, and the `org_ids` and/or `coalition_ids` they manage (comma-separated ids from the Organizations/Coalitions tabs). One person can manage several.
 - **Anything not allowed** (unknown email, someone else's org, a new org) goes to **Needs Review** instead of the map, is flagged in **Change Log** (highlighted yellow for unauthorized attempts), and emails the admins. Tick **approve** to apply it. When a new org is approved, the person who proposed it becomes its point-person automatically.
 - **Email verification** (Oct 23): a new organization always needs a verified (Google sign-in) email; one sent without it is held, and can't be approved either. A point person typed on the organization form becomes an editor straight away only when it's the submitter's own signed-in email. Any other address is added to **Editors** as `pending` (allowed nothing) and emailed a one-time link; opening it makes them an editor and applies anything of theirs that was waiting. The link uses the web app's address, so redeploy a **New version** after updating the script.
@@ -29,35 +30,37 @@ Every question is optional except "which one is this about?". Blank answers neve
 
 1. Make a new Google Sheet ([sheets.new](https://sheets.new)), named after your map.
 2. **Extensions → Apps Script**. Delete what's in `Code.gs` and paste in the sheet script: your site's `setup.html` →
-   **Copy the sheet script** (or open `<your site>/apps-script.txt`; it is [`Code.gs`](Code.gs) and
-   [`Confirm.gs`](Confirm.gs) together, as built with your site). Click **Save**.
+   **Copy the sheet script** (or open `<your site>/apps-script.txt`; it is [`Code.gs`](Code.gs),
+   [`Confirm.gs`](Confirm.gs) and [`SignIn.gs`](SignIn.gs) together, as built with your site, so one file is enough).
+   Click **Save**.
 3. Close that tab and reload the sheet. A menu named after your map appears (before setup it's called
    "Climate Organization Map").
 
 ## 2. Build everything
 
-1. Menu → **Set up sheet + forms (run once)**.
-2. Approve the permission prompt (it creates forms, edits this sheet, sends review alerts, reads your site's settings,
-   and looks up addresses for map pins). If Google says the app is unverified: **Advanced → Go to project (unsafe)**:
+1. Menu → **Set up sheet (run once)**.
+2. Approve the permission prompt (it edits this sheet, sends review alerts and sign-in links, reads your site's
+   settings, and looks up addresses for map pins; the list still mentions forms, because older sheets use them). If Google says the app is unverified: **Advanced → Go to project (unsafe)**:
    it's your own script. If nothing more happens after approving, run the menu item again.
 3. It asks for your map's web address (`https://<you>.github.io/<repo>/`, or your custom domain) and reads the map's
    name and state from it, then for the core team's emails (blank = just you).
-4. When it finishes: the tabs exist (empty for a new map; a sheet rebuilt later starts from the site's nightly
-   backup), the five forms exist and are shared with the core team, and their links are on **Start Here**.
+4. When it finishes (under a minute), a popup says "The sheet is set up. Next, deploy it as a web app…": the tabs
+   exist (empty for a new map; a sheet rebuilt later starts from the site's nightly backup).
 
-Running it again is safe: it skips forms that already exist (only updating their titles) and never overwrites filled tabs.
+Running it again is safe: it never overwrites filled tabs (on an older sheet with Google Forms, it updates them).
 
 ## 3. Publish the live data link
 
 1. In Apps Script: **Deploy → New deployment → Web app**. Execute as **Me**, access **Anyone**. Copy the URL.
-2. It only serves public data and the forms' links — never Editors, Needs Review, Feedback, or Change Log.
+2. It only serves public data — never Editors, Needs Review, Feedback, or Change Log. The map's form, sign-in, the
+   review pages and the contact form send to the same URL.
 3. **After changing `Code.gs` later:** the web app keeps serving the version it was deployed with. Go to **Deploy → Manage deployments → ✏️ → Version: New version → Deploy** (same URL) so the site sees the change.
 
 ## 4. Connect the website
 
-Put the web app URL into `dataUrl` in [`map.config.ts`](../map.config.ts) and commit. That's all: the site reads the
-forms' links and questions from the web app, so after a page reload the **+** button opens your forms, pre-filled with
-whatever org or coalition is open. Approved edits show up within a minute of a reload.
+Put the web app URL into `dataUrl` in [`map.config.ts`](../map.config.ts) and commit. That's all: after a page reload
+the map reads the sheet, and the **+** button opens the map's own form, pre-filled with whatever org or coalition is
+open. Approved edits show up within a minute of a reload.
 
 ## 5. GitHub Pages and the nightly backup
 
@@ -87,7 +90,7 @@ To move an item from a coalition to an org only, clear its `coalition_id` cell i
 - New organizations from anyone who isn't an admin wait in **Needs Review**. Admins' new orgs are saved straight away.
 - The 1–4 scores (`ej_focus`, `grassroots`, `policy_expertise`, `in_building`) and `coalition_weights` are core-team columns; no form changes them.
 
-## Updating the forms
+## Updating the forms (sheets with Google Forms, made before Dec 2026)
 
 Run **MA Climate Organization Map → Update the forms** after pasting a new version of the script. It is safe to run again. It:
 - renames the organization form's "Short description" to **Mission statement and description**. New organizations then show on the Topics page under the topics they tick.
@@ -96,7 +99,7 @@ Run **MA Climate Organization Map → Update the forms** after pasting a new ver
 
 ## Edit links and emails to submitters
 
-- Every **Edit** button on the map opens the right form with everything already filled in. People only change what's different, and blank answers still keep the current value. **Copy as a new event** fills in an existing event as a new one, leaving the date blank. If you add, rename or remove questions on a form, run **Refresh form dropdowns** from the menu: the site picks up the new question ids from the web app.
+- Every **Edit** button on the map opens the right form with everything already filled in. People only change what's different, and blank answers still keep the current value. **Copy as a new event** fills in an existing event as a new one, leaving the date blank. The map's form asks the questions in `src/forms.fields.json`; if you add, rename or remove a question, change it there and in `Q` in `Code.gs` (the titles must match).
 - Whoever submits a form gets a short email. It says either that the change is on the map, or that it's waiting for the map team (and a second one when it goes live). To turn these off, add the Script property `NOTIFY_SUBMITTERS` = `off`.
 
 ## Topics on the forms (Wikipedia-based or group-based)
@@ -130,16 +133,71 @@ Use this when the repo has new events/projects/actions (from `node scripts/apply
 1. **Update the script.** Extensions → Apps Script → replace `Code.gs` with the repo's, **Save**. Then **Deploy → Manage deployments → ✏️ → Version: New version → Deploy**.
 2. **Replace the data tabs.** For each of **Projects**, **Events** and **Actions**: open the tab, **File → Import → Upload** the matching CSV, choose **Replace current sheet**. (This wipes the old placeholders. New columns such as `recurrence`, `needs_info`, `host_org_id`, `description` and `link` come in with the CSV.) Edits people already made through the forms live in these tabs, so export first if you need them.
 3. **Build the new form.** Reload the sheet, then **MA Climate Organization Map → Set up sheet + forms**. It skips the forms that exist, adds the missing "action" form and the event form's repeat question, and refreshes every dropdown from the tabs.
-4. **Connect the site.** Nothing to copy: once the web app is redeployed (New version), the site reads the new form's link from it, and the "Update this action" link opens the new form.
+4. **Connect the site.** Nothing to paste: since Dec 6 the site opens its own form, not the Google Forms.
 
 Anything a point person edits through a form clears that item's "needs more information" notice.
 
-## Group Confirmation Screen (Oct 29)
+## Group Confirmation Screen (Oct 29, moved Nov 3)
 
-Each group gets its own private link to a page that shows everything the map has for it: its details, events, projects and actions. The point person enters their name and email, then for each card chooses **Edit**, **Approve** or **Remove**. **Save for later** keeps their work; **Finalize and Submit** puts it on the map (approved items are marked verified, removed ones hidden, edits written in, every change in Change Log) and adds them as a point person (up to three per group, pending until they open the email confirmation link). If two people open the same card, the second sees who is editing it and can ask them to hand it over.
+Each organization and each coalition gets its own private link to a page that shows everything the map has for it: its details, events, projects and actions (a coalition's items are the ones tagged with it). The point person enters their name and email, then for each card chooses **Edit**, **Approve** or **Remove**. **Finalize and Submit** puts it on the map (approved items are marked verified, removed ones hidden, edits written in, every change in Change Log) and adds them as a point person.
 
-1. In Apps Script, add a second file: **+ → Script**, name it `Confirm`, and paste in [`Confirm.gs`](Confirm.gs). Save, then deploy a new version of the web app.
-2. In the sheet: **menu → Make confirmation links (one private link per group)**. It makes a separate spreadsheet, shared only with the admins, with one row and link per group. Running it again only adds rows for new groups.
-3. Send each group its link (column `link`). The `status` column shows not sent → opened → saved for later → submitted.
+- **The page lives on the map's site** (`confirm.html`), not on Google. It asks this web app for the data, so it works when the browser is signed into several Google accounts (the old Google-hosted page failed with "Sorry, unable to open the file"). Links already sent (`...exec?confirm=...`) show "This page has moved" with a link to the new page.
+- **One editor at a time.** Whoever opens a link first can edit; anyone else sees who is editing and can press **Take over** (the new editor continues from the latest autosaved work). The editor's page checks in every 15 seconds; after 2 1/2 minutes of silence the page is free again.
+- **Autosave.** The page saves as people type (names, emails and phone numbers are never saved in the shared draft). **Save for later** still works.
+- **First submit wins.** If two people submit, the second is told who submitted first and asked to reload, so nobody's changes are silently overwritten.
+- **Extra point people.** The person submitting can add up to two more. Up to three per group (confirmed plus waiting). Each new one is pending and gets the confirmation email; anyone already on file is left as they are. "Best way to reach" is only kept when a phone number is given.
+- **Coalition point people** are the Editors rows that list the coalition in `coalition_ids`.
+
+Setup:
+1. Nothing to add: `Confirm.gs` is part of the pasted script (`apps-script.txt`).
+2. The page is `<your map's address>confirm.html` (the address Set up sheet asked for). To use another address, set the script property `CONFIRM_PAGE_URL` (Project settings → Script properties).
+3. In the sheet: **menu → Make confirmation links (one private link per group and coalition)**. It makes a separate spreadsheet, shared only with the admins, with one row and link per group. Running it again only adds rows for new groups and coalitions.
+4. Links made before Nov 3: **menu → Update confirmation link addresses (new page address, coalitions)** rewrites every link to the new page address (the secret part stays the same, so links already sent keep working) and fills the new `kind` column. Run "Make confirmation links" after it to add the coalitions.
+5. Send each group its link (column `link`). The `status` column shows not sent → opened → in progress (autosaved) → saved for later → submitted.
 
 Anyone with a group's link can change that group's information, so send it only to the group. To cut off a link, delete its row (or change its token) in the links spreadsheet.
+
+## Sign-in on the map (Nov 5)
+
+Point people can send the + menu's forms (organization, event, project, action) straight from the map, with no Google Form step, once they're signed in:
+- **Sign in with Google** (top right, or in the form).
+- **Confirm with email** (for Yahoo, Hotmail, …): they type their email and press Send. If the email is on **Editors** (or `ADMIN_EMAILS`), they get a login link that works for 15 minutes. The link opens the map and asks them to press **Log in**, so email link scanners can't use it up. Logging in sends the form they filled in. An email that isn't on file gets no email, and its form goes to **Needs Review** marked "typed email (not confirmed)", with no email attached, so it can never be applied for someone else's address. The site shows the same message either way, so nobody can use it to find out whose email is on file.
+- Either way they stay signed in on that device for 30 days. **Sign out** is in the top-right menu.
+- Every submission still gets the same check as the forms: the point person of the group picked in the form saves straight away. Anyone else's goes to Needs Review, and the site says "This email isn't registered with a point person for this group". Change Log and Needs Review show "(on the map, Google sign-in)" or "(on the map, email link)".
+- Removing someone from Editors takes away their access straight away, even while they're signed in. To sign **everyone** out, delete the script property `SESSION_SECRET` (a new one is made automatically).
+- The Google Form stays as a backup ("Continue to the Google Form", "or open the empty form").
+
+### 1. Add the script
+1. Nothing to add for a new map: `SignIn.gs` is part of the pasted script. A sheet set up before Dec 2026: paste the
+   new `apps-script.txt` over `Code.gs` and Save.
+2. **Deploy → Manage deployments → ✏️ → New version → Deploy** (same URL). Approve the new permission: it lets the script ask Google whether a sign-in is real.
+
+Until steps 2–3 are done, "Confirm with email" already works (mail comes from whoever deployed the script), and the Google button stays hidden.
+
+### 2. Who the emails come from (the shared team account)
+Every automated email (login links, confirmations, review alerts, notes to submitters) is sent by the account that deployed the web app. Two ways to make it the team account:
+- **A. "Send mail as" (no new deployment):**
+  1. In the deploying account's Gmail, go to **Settings → Accounts → Send mail as → Add another email address**, add the team address and confirm the code Google sends it.
+  2. In Apps Script, go to **Project settings → Script properties** and add `MAIL_FROM` = the team address.
+  3. Optionally add `MAIL_NAME`, the sender name people see (default: the map's title), and `MAIL_REPLY_TO` (default: `MAIL_FROM`).
+  4. Run any menu item once and approve the new Gmail permission.
+
+  If `MAIL_FROM` isn't a verified "Send mail as" address, mail still goes out from the deploying account, with replies going to `MAIL_FROM`.
+- **B. The team account deploys:**
+  1. Share the sheet with the team account.
+  2. Signed in as the team account, open Apps Script and make a **New deployment** (Web app, execute as Me, access Anyone).
+  3. That gives a **new URL**: update `dataUrl` in `map.config.ts`, and the script property `WEB_APP_URL` if it's set.
+  4. Leave `MAIL_FROM` blank.
+
+Limits: a regular Gmail account can email about 100 people a day from a script, and every automated email counts. Each address can ask for at most 3 login links per 15 minutes, and at most 20 forms an hour from emails that aren't on file reach Needs Review.
+
+### 3. Turn on "Sign in with Google"
+Use the team account:
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and create a new project (e.g. "WI Climate Organization Map").
+2. Go to **APIs & Services → OAuth consent screen**:
+   - Choose **External**.
+   - Fill in the app name, the support email (team address) and the developer contact.
+   - Add no extra scopes (the basic email and profile scopes need no Google review).
+   - Then **Publish app** ("In production"), so anyone can sign in, not only test users.
+3. Go to **Credentials → Create credentials → OAuth client ID → Web application**. Under **Authorized JavaScript origins**, add your map's origin (e.g. `https://<you>.github.io` or `https://wi.climateorgmap.earth`; and `http://localhost:5173` for local testing). The consent screen's privacy policy: `<your map's address>privacy.html`. No redirect URIs are needed. Copy the **Client ID**. It isn't a secret.
+4. Template: add `googleClientId: "<client ID>",` to [`map.config.ts`](../map.config.ts) and commit, then run the sheet menu's **Connect to the map's website** so the script reads it too (or set the script property `GOOGLE_CLIENT_ID`, which wins). The Google button appears once the site has rebuilt.

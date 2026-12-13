@@ -1,3 +1,21 @@
+2026-12-13  Brought in the MA map's changes since Oct 31 (311 commits, openthink_mycc development_branch 05c8d3e).
+  Why: the template was 6 weeks behind; the MA map replaced Google Forms with its own form and sign-in (Dec 6), so the
+  template's setup steps and docs were out of date.
+  What:
+  - Merged by hand (10 files clashed): kept map.config.ts-driven settings, took MA's new form, sign-in, review page,
+    About/privacy/chat. Coalition choices on the form come from the map's data, not MA's list.
+  - Removed MA specifics: confirm-page URL (now <SITE_URL>confirm.html), MA web-app URL on the About page, MA OAuth
+    client ID, MA team names/photos/bios, MA bbox in address suggestions, "Massachusetts" in page text.
+  - New optional settings: googleClientId (site + sheet via region.json), contactEmail (privacy page), team (chat).
+  - public/about.json lets a map fill its About page without editing about.html; make-your-own.html redirects to
+    climateorgmap.earth/guide. OWN list: about/privacy/make-your-own pages, about.json, logos.small.json, docs/.
+  - sync-upstream.mjs: dropped "-X ours" (it would have dropped MA's side of every clash: the first run didn't build).
+  - Docs: README (steps 8, 11, settings, sign-in, About page, updates), SETUP.md, setup.html, menu.svg, CLAUDE.md.
+  Checked: build, all Apps Script tests (+ new: sign-in ID from region.json, login/review links use the map's
+  address), check:apps-script; browser: index, about (with and without about.json), privacy, confirm, the + form, no
+  console errors, no MA text.
+  Not checkable here: Google side end to end (emailed sign-in link, form submit, Google button) on a fresh sheet.
+
 2026-11-01  After the first test run (16 min): clearer setup steps and a data leak fix.
   Why: the tester asked where each button is, to commit straight to main, how to reach setup.html, to tick Select all
   on Google's permission screen, not to touch the sheet while setup runs, about the gear in the deploy dialog, and how
