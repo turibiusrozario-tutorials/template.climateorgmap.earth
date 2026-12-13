@@ -35,6 +35,15 @@ export interface MapConfig {
   exampleOrgs?: string[];
   /** Also show the researched Vermont / Oregon / USA maps (?map=vt|or|us). Only the original MA map uses these. */
   extraMaps?: boolean;
+  /**
+   * "Sign in with Google" on the map: your Google Cloud OAuth client ID (public, not a secret; see
+   * apps-script/SETUP.md → "Sign in with Google"). Default "": people sign in with an emailed link instead.
+   */
+  googleClientId?: string;
+  /** Your team's email, shown on the privacy page. Default: the privacy page points to the About page's contact form. */
+  contactEmail?: string;
+  /** First names of the people who answer the map's chat ("Write to the map team"), e.g. ["Ana", "Sam"]. Default: none shown. */
+  team?: string[];
 }
 
 export interface Region {
@@ -51,6 +60,9 @@ export interface Region {
   landHtml: string;
   exampleTowns: string;
   exampleOrgs: string[];
+  googleClientId: string;
+  contactEmail: string;
+  team: string[];
   /** A slightly larger box than the state, for the sheet script's "is this pin in the region?" check. */
   checkBounds: { south: number; west: number; north: number; east: number };
 }
@@ -92,6 +104,9 @@ export function resolveRegion(c: MapConfig): Region {
     landHtml: landHtml(c.landAcknowledgement),
     exampleTowns: c.exampleTowns ?? (fallback.town ? `${fallback.town}, statewide` : "a town or region, statewide"),
     exampleOrgs: c.exampleOrgs ?? ["Sunrise Movement — monthly", "Sierra Club — a few times a year"],
+    googleClientId: (c.googleClientId || "").trim(),
+    contactEmail: (c.contactEmail || "").trim(),
+    team: (c.team || []).map((n) => String(n).trim()).filter(Boolean),
     checkBounds: { south: r2(box[0][0] - pad), west: r2(box[0][1] - pad), north: r2(box[1][0] + pad), east: r2(box[1][1] + pad) },
   };
 }

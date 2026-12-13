@@ -11,7 +11,7 @@
 //   - Massachusetts logos, the researched Vermont/Oregon maps, the money layer, the social justice layers,
 //     research notes and the MA team's work log are deleted
 //   - map.config.ts: a blank settings file (name, state, land acknowledgement and web app URL to fill in)
-//   - src/forms.config.ts + src/forms.fields.json: the Massachusetts form links are cleared (the sheet sends yours)
+//   - docs/: the MA map's design log
 // Afterwards it lists what you still set by hand.
 import { existsSync, readdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,10 +46,11 @@ if (existsSync("public/logos")) {
     for (const f of logos) rmSync(join("public/logos", f), { recursive: true, force: true });
     writeFileSync("public/logos/.gitkeep", "");
     writeFileSync("src/logos.web.json", "[]\n"); // no WebP copies yet (scripts/web-logos.py makes them)
+    writeFileSync("src/logos.small.json", "[]\n");
   });
 }
-for (const dir of ["public/maps", "public/money", "public/sectors", "research", "data-review"]) {
-  if (existsSync(dir)) act(`${dir}/: delete (Massachusetts-only research and layers)`, () => rmSync(dir, { recursive: true, force: true }));
+for (const dir of ["public/maps", "public/money", "public/sectors", "research", "data-review", "docs"]) {
+  if (existsSync(dir)) act(`${dir}/: delete (Massachusetts-only research, layers and design log)`, () => rmSync(dir, { recursive: true, force: true }));
 }
 for (const f of readdirSync(".").filter((f) => /_LLM\.log$/.test(f))) {
   act(`${f}: delete (the MA team's work log)`, () => rmSync(f));
@@ -60,8 +61,6 @@ const edit = (file, from, to, what) => {
   if (!from.test(s)) return;
   act(`${file}: ${what}`, () => writeFileSync(file, s.replace(from, to)));
 };
-edit("src/forms.config.ts", /url: "https:\/\/docs\.google\.com\/forms\/[^"]*"/g, 'url: ""', "clear the Massachusetts form links (the + button says the forms aren't connected yet)");
-act("src/forms.fields.json → empty (the sheet's web app sends your forms' questions)", () => writeFileSync("src/forms.fields.json", "{}\n"));
 act("map.config.ts → a blank settings file to fill in", () => writeFileSync("map.config.ts", BLANK_CONFIG));
 
 console.log(go ? "Done:" : "Would do (run again with --yes to make these changes):");
@@ -69,4 +68,5 @@ for (const d of done) console.log("  - " + d);
 console.log(`
 Still to set (README.md → "Start your own map"; <your site>/setup.html checks each step):
   - map.config.ts             your map's name, state and land acknowledgement; later the sheet's web app URL
+  - public/about.json         optional: your About page's team and story (see about.html)
   - GitHub Settings → Pages    your custom domain, if you have one (otherwise <you>.github.io/<repo>)`);

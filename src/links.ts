@@ -1,5 +1,5 @@
 // The action buttons shown on every event, project and action: a prominent "RSVP" button when there is a
-// sign-up page, and a link to the page about it, named for what it is ("Event page", "Sign the petition"…). Used by the drawer, the Events /
+// sign-up page, and a link to the page about it, named for what it is ("Event website", "Sign the petition"…). Used by the drawer, the Events /
 // Projects / Actions pages, the calendar detail and the card on the map, so they all look the same.
 import { h } from "./dom";
 
@@ -31,9 +31,9 @@ export function linkLabel(kind: "event" | "project" | "action", url: string, act
   if (/instagram\.com|facebook\.com|twitter\.com|x\.com\//i.test(url)) return "See the post";
   if (/docs\.google\.com\/forms|forms\.gle|\/(signup|sign-up|join|volunteer)\b/i.test(url)) return kind === "action" && actionKind === "role" ? "Sign up to volunteer" : "Sign up";
   if (path === "/" || path === "") return "Group's website";
-  if (kind === "event") return "Event page";
-  if (kind === "project") return "Project page";
-  return actionKind === "role" ? "Volunteer page" : "Take action";
+  if (kind === "event") return "Event website";
+  if (kind === "project") return "Project website";
+  return actionKind === "role" ? "Volunteer website" : "Take action";
 }
 
 /** RSVP (events only) + a link to the item's page, or null when there is nothing to link to. */
@@ -87,4 +87,35 @@ export function joinLine(item: { public_contact?: string; link?: string }, owner
   const j = joinInfo(item, owner);
   if (!j) return h("div", { class: "join-line none" }, "How to join: not listed yet. Ask the group, or suggest a contact with the + button.");
   return h("div", { class: "join-line" }, h("strong", {}, "How to join: "), j.via === "group" ? `contact ${owner.name}, ` : "", contactLinks(j.text));
+}
+
+const SOCIAL_SITES: [RegExp, string][] = [
+  [/(^|\.)instagram\.com$/, "Instagram"], [/(^|\.)facebook\.com$/, "Facebook"], [/(^|\.)(twitter|x)\.com$/, "X"],
+  [/(^|\.)bsky\.app$/, "Bluesky"], [/(^|\.)linkedin\.com$/, "LinkedIn"], [/(^|\.)youtube\.com$/, "YouTube"],
+  [/(^|\.)tiktok\.com$/, "TikTok"], [/(^|\.)threads\.(net|com)$/, "Threads"], [/(^|\.)linktr\.ee$/, "Linktree"],
+];
+
+/** A group's social_links text as named links ("Instagram @name"); a bare @handle with no site stays plain text. */
+export function socialLinks(text: string): HTMLElement {
+  const out = h("span", { class: "social-links" });
+  for (const raw of text.split(/[\s,;]+/).map((t) => t.trim()).filter(Boolean)) {
+    let url: URL | null = null;
+    try { url = new URL(/^https?:\/\//i.test(raw) ? raw : /^[\w-]+(\.[\w-]+)+\//.test(raw) ? `https://${raw}` : "x:"); } catch { url = null; }
+    const site = url && /^https?:$/.test(url.protocol) ? SOCIAL_SITES.find(([re]) => re.test(url!.hostname.toLowerCase())) : undefined;
+    if (!url || !/^https?:$/.test(url.protocol)) { out.append(h("span", { class: "social-link" }, raw)); continue; }
+    const tail = url.pathname.replace(/^\/(profile\/|company\/|channel\/|c\/|user\/)?/, "").replace(/\/$/, "");
+    const label = site ? `${site[1]}${tail ? ` ${tail.startsWith("@") || /^(Facebook|LinkedIn)$/.test(site[1]) ? "" : "@"}${decodeURIComponent(tail)}` : ""}` : url.hostname.replace(/^www\./, "") + (tail ? `/${tail}` : "");
+    const a = h("a", { class: "social-link", href: url.href, target: "_blank", rel: "noopener noreferrer" }, label);
+    a.addEventListener("click", (ev) => ev.stopPropagation());
+    out.append(a);
+  }
+  return out;
+}
+
+/** Nov 20: a date-only deadline ("2026-12-10") as "Thu, Dec 10" (with the year when it isn't this year). Other text is left as is. */
+export function niceDay(d: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || "").trim());
+  if (!m) return d;
+  const x = new Date(+m[1], +m[2] - 1, +m[3]);
+  return x.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(x.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
 }

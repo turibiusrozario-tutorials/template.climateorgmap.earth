@@ -1,22 +1,24 @@
-// The forms' links and question ids, as the sheet's web app serves them (data.forms, from apps-script/Code.gs →
-// siteForms_()). A new map never copies form links into the code: once the sheet has built its forms, the site
-// picks them up from the data. forms.config.ts and forms.fields.json are only the fallback for older sheets.
+// The questions of the map's own form (src/quickform.ts, src/prefill.ts): src/forms.fields.json, shared with the MA
+// map. Template: its coalition choices are the MA map's coalitions, so once the data has loaded they are replaced by
+// this map's own coalitions (the sheet script matches them by name, as on the MA map).
 import STATIC_FIELDS from "./forms.fields.json";
-import { FORMS, type FormLink } from "./forms.config";
 import type { DataFile } from "./types";
 
+type Fields = typeof STATIC_FIELDS;
 export type FormField = { entry: string; type: number; choices?: string[] };
-export type FormFields = Record<string, Record<string, FormField>>;
 
-/** Question title → its "entry.N" id, type and choices, per form. Filled from data.forms when the sheet sends it. */
-export const FIELDS: FormFields = { ...(STATIC_FIELDS as FormFields) };
+/** Question title → its key ("entry"), type and choices, per form. */
+export const FIELDS: Fields = JSON.parse(JSON.stringify(STATIC_FIELDS));
 
-/** Use the sheet's own form links and question ids (call once the data has loaded). */
-export function applyLiveForms(forms: DataFile["forms"]): void {
-  if (!forms) return;
-  for (const k of Object.keys(FORMS) as (keyof typeof FORMS)[]) {
-    const live: Partial<FormLink> | undefined = forms.links?.[k];
-    if (live?.url) FORMS[k] = { ...live, url: live.url };
+const label = (c: { name: string; abbrev?: string }) => (c.abbrev ? `${c.name} (${c.abbrev})` : c.name); // = fab.ts coalitionLabel
+
+/** Use this map's coalitions as the choices wherever a question asks for one (call once the data has loaded). */
+export function applyMapChoices(data: DataFile): void {
+  const names = (data.coalitions || []).filter((c) => c.id && c.name).map(label);
+  for (const form of Object.values(FIELDS) as Record<string, FormField>[]) {
+    for (const [title, f] of Object.entries(form)) {
+      if (title === "Coalitions you belong to") f.choices = names;
+      else if (title === "Coalition") f.choices = ["— None —", ...names];
+    }
   }
-  for (const [k, f] of Object.entries(forms.fields || {})) if (f && Object.keys(f).length) FIELDS[k] = f;
 }

@@ -1,5 +1,8 @@
+import { attachDoubleTapDragZoom } from "./doubletapzoom";
+import { smallLogo, tinyLogo, SMALL_LOGO_PX, TINY_LOGO_PX } from "./weblogos";
 import * as d3 from "d3";
 import { largePrint, onDisplayChange, lowPower, weakDevice } from "./display";
+import { note } from "./crashnotes";
 import type {
   DataFile,
   GraphNode,
@@ -14,7 +17,7 @@ import type {
 import { itemButtons } from "./links";
 import { h } from "./dom";
 import { shown as shownNow } from "./past";
-import { typeIcon, VOL_HEAD, VOL_BODY, VOL_ARM, VOL_FINGERS } from "./icons";
+import { typeIcon, PATHS as ICON_PATHS } from "./icons";
 import { staleNotice } from "./notice";
 import { sectorById } from "./sectors";
 import { money as fmtMoney, moneyFlows } from "./money";
@@ -29,7 +32,7 @@ import { orgProjects, orgEvents, orgActions } from "./owners";
 import { fmtEventTime, fmtDate, parseEventDate } from "./util";
 import { coalitionRadius, orgRadius, initials } from "./util";
 import type { Tooltip } from "./tooltip";
-import { createNodeSearch, allNodesForSearch } from "./search";
+import { createNodeSearch, mapSearchItems } from "./search";
 
 export interface GraphCallbacks {
   onNodeClick(node: GraphNode): void;
@@ -120,6 +123,8 @@ export interface Graph {
   /** Center on any node (coalition or org). */
   focusOnNode(id: string): void;
   setSelectedNode(node: GraphNode | null): void;
+  /** Open a group and zoom to one of its events, projects or actions, with that item's card under it. */
+  focusOnItem(ownerId: string, itemId: string): void;
   focusOnCoalition(id: string): void;
   /** Zoom into a node: its projects, events and public thinking float around it as bubbles. */
   enterFocus(id: string): void;
@@ -184,7 +189,10 @@ export function createGraph(
       }),
   ];
   const orgLinkCount = allLinks.filter((l) => l.kind === "org").length;
-  let showOrgLinks = true;
+  // Group-to-group lines start hidden (Nov 12: they crowd the first view); the choice is remembered on this device.
+  const ORG_LINKS_KEY = "openthink.orgLinks";
+  let showOrgLinks = false;
+  try { showOrgLinks = localStorage.getItem(ORG_LINKS_KEY) === "1"; } catch { /* private mode */ }
 
   let visibleCoalitions = new Set(data.coalitions.map((c) => c.id));
   let selectedId: string | null = null;
@@ -206,19 +214,22 @@ export function createGraph(
   overlay.className = "graph-overlay";
   wrap.appendChild(overlay);
   overlay.appendChild(
-    createNodeSearch(allNodesForSearch(data), (id) => {
+    // "Search the map" (Nov 12): groups and coalitions, and their events, projects, actions and volunteer roles.
+    createNodeSearch(mapSearchItems(data), (id, item) => {
+      if (item.ownerId) { api.focusOnItem(item.ownerId, id); return; }
       const n = nodeById.get(id);
       if (!n) return;
       api.focusOnNode(id);
       cb.onNodeClick(n);
       api.setSelectedNode(n);
-    }),
+    }, { placeholder: "Search the map\u2026" }),
   );
   // (Hiding the events / actions / projects around each group is a switch at the top of the settings panel.)
   const resetBtn = document.createElement("button");
   resetBtn.type = "button";
-  // "Reset view", at the bottom middle of the map next to the legend (Oct 29)
-  resetBtn.className = "reset-map-btn reset-bottom";
+  // "Reset view" (Dec 6, Nathan): "let's have the reset view appear only when not in default view (after it's been
+  // clicked, the button should disappear), and have it appear in the upper right (instead of bottom middle)".
+  resetBtn.className = "reset-map-btn reset-top";
   resetBtn.textContent = "⟲ Reset view";
   resetBtn.title = "Zoom out to show the whole network again";
   resetBtn.addEventListener("click", () => {
@@ -251,25 +262,44 @@ export function createGraph(
     api.updateSettings({ alwaysShow: on });
     window.dispatchEvent(new CustomEvent("openthink:previewsmode", { detail: { on } }));
   }
-  // Org-to-org toggle: built here (it drives the graph), shown in the sidebar with the other filters.
-  const toggle = document.createElement("label");
-  toggle.className = "org-link-toggle";
+  // Org-to-org toggle: built here (it drives the graph), shown in Map settings with the other switches.
+  // Dec 3 (Nathan): a normal on/off switch like the others, not a checkbox, and no line count. The hidden checkbox
+  // stays as the one source of truth: the legend and the switch both listen to its "change" event.
+  const toggle = document.createElement("div");
+  toggle.className = "control toggle-row org-link-toggle";
   const box = document.createElement("input");
   box.type = "checkbox";
+  box.hidden = true;
   box.checked = showOrgLinks;
   box.addEventListener("change", () => {
     showOrgLinks = box.checked;
+    try { localStorage.setItem(ORG_LINKS_KEY, showOrgLinks ? "1" : "0"); } catch { /* private mode */ }
     linkForce.strength(linkStrengthFor);
     applyVisibility();
   });
-  toggle.appendChild(box);
-  toggle.appendChild(
-    document.createTextNode(
-      orgLinkCount
-        ? ` Show groups that work together (${orgLinkCount}) — thicker line = more often`
-        : " Groups that work together (none reported yet)",
-    ),
-  );
+  // Dec 3 (Nathan, Partners 1A with his words): "Show partnership connections", with a one-line hint under it.
+  const toggleLabel = orgLinkCount ? "Show partnership connections" : "Partnership connections (none reported yet)";
+  const toggleText = document.createElement("span");
+  toggleText.className = "ctrl-label";
+  toggleText.textContent = toggleLabel;
+  const sw = document.createElement("button");
+  sw.type = "button";
+  sw.className = "switch";
+  sw.setAttribute("role", "switch");
+  sw.setAttribute("aria-label", toggleLabel);
+  sw.appendChild(Object.assign(document.createElement("span"), { className: "knob" }));
+  const syncSwitch = () => { sw.classList.toggle("on", box.checked); sw.setAttribute("aria-checked", String(box.checked)); };
+  sw.disabled = !orgLinkCount;
+  sw.addEventListener("click", () => { box.checked = !box.checked; box.dispatchEvent(new Event("change")); });
+  box.addEventListener("change", syncSwitch);
+  syncSwitch();
+  toggle.append(toggleText, sw, box);
+  const toggleHint = document.createElement("div");
+  toggleHint.className = "ctrl-hint org-link-hint";
+  toggleHint.textContent = "Lines between groups that work directly with one another";
+  const toggleBlock = document.createElement("div");
+  toggleBlock.className = "org-link-block";
+  toggleBlock.append(toggle, toggleHint);
 
   const svg = d3
     .select(wrap)
@@ -287,6 +317,9 @@ export function createGraph(
   const zoom = d3
     .zoom<SVGSVGElement, unknown>()
     .scaleExtent([0.2, 12]) // items and names keep their on-screen size, so deep zoom stays tidy
+    // Dec 6 (Nathan): opening a group "zooms in then zooms out", closing it "zooms way out and then back in". d3's
+    // default camera path pulls back and swoops in on long moves; a straight path goes directly there.
+    .interpolate(d3.interpolateArray as unknown as typeof d3.interpolateZoom)
     .filter((event) => {
       // Allow wheel + drag on background, but not on nodes (so node drag works)
       if (event.type === "mousedown" || event.type === "touchstart") {
@@ -305,17 +338,30 @@ export function createGraph(
       // Hide tooltip while zooming; a card anchored to a bubble would drift, so close it on manual pan/zoom
       tooltip.hide();
       if (event.sourceEvent) focusCard.style.display = "none";
+      syncReset();
     })
-    .on("end", () => { queueDetail(); ensureInView(); if (largePrint()) scheduleNameCull(); });
+    .on("end", () => { if (!oneFingerZoom) zoomEnded(); });
+  /** True during a double-tap-and-drag zoom, which reports an "end" on every move: the after-zoom work waits for the real end. */
+  let oneFingerZoom = false;
+  function zoomEnded() { queueDetail(); ensureInView(); if (largePrint()) scheduleNameCull(); sharpenLogos(); }
 
   let currentZoomScale = 1;
   let currentTransform: d3.ZoomTransform = d3.zoomIdentity;
+  /** The view the map fits to (Reset view shows only once the map has moved away from it). Declared here, before the
+   *  first zoom event, which reads it. */
+  let homeT: d3.ZoomTransform | null = null;
+  /** While a group is open, how much bigger each of its satellites is drawn (for sharper logos and real-size collisions). */
+  const satScale = new Map<GraphNode, number>();
   /** The view just before a group was opened, so closing it goes back there. */
   let beforeFocus: d3.ZoomTransform | null = null;
+  /** The group closed only to be opened again in place (a settings change), so it doesn't grow in from scratch. */
+  let refocusId: string | null = null;
+  let lastTextOpacity = -1;
   function applyTextFade() {
     // The threshold slider value 0..1 maps to a zoom scale 0.2..2.5.
     // Below that scale, node-name labels fade out.
     if (!settings.showText) {
+      lastTextOpacity = -1;
       nodeLayer.selectAll<SVGTextElement, GraphNode>("text.node-name").style("opacity", 0);
       return;
     }
@@ -332,11 +378,20 @@ export function createGraph(
     if (k >= threshold) opacity = 1;
     else if (k <= threshold - fadeWindow) opacity = 0;
     else opacity = (k - (threshold - fadeWindow)) / fadeWindow;
+    opacity = Math.round(opacity * 50) / 50;
+    if (opacity === lastTextOpacity) return; // unchanged: skip touching every name on every zoom frame
+    lastTextOpacity = opacity;
     nodeLayer.selectAll<SVGTextElement, GraphNode>("text.node-name")
       .style("opacity", opacity);
   }
 
   svg.call(zoom);
+  // Phones: double tap, hold and drag to zoom with one finger (doubletapzoom.ts).
+  attachDoubleTapDragZoom(svg.node()!, {
+    getScale: () => currentZoomScale,
+    zoomTo: (k, at) => { svg.call(zoom.scaleTo, k, at); },
+    onActive: (on) => { oneFingerZoom = on; if (!on) zoomEnded(); },
+  });
 
   // Size + center based on container
   function dimensions(): { w: number; h: number } {
@@ -601,11 +656,41 @@ export function createGraph(
   function loadLogos() {
     const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     const step = () => {
-      for (const [img, url] of logoQueue.splice(0, 24)) img.setAttribute("href", url);
+      for (const [img, url] of logoQueue.splice(0, 24)) if (!img.getAttribute("href")) img.setAttribute("href", url);
       if (logoQueue.length) { if (idle) idle(step, { timeout: 500 }); else setTimeout(step, 60); }
-      else logoTimer = 0;
+      else { logoTimer = 0; sharpenWhenIdle(); }
     };
     step();
+  }
+  // Groups start with a 32px copy of their logo (weblogos.ts), so the first view downloads very little. Each bubble
+  // then moves up only as far as its size on screen needs: to the 64px copy when the browser has a quiet moment, and
+  // to the large copy once it is big on screen (zoomed in, or the opened group).
+  const FULL_LOGO = 1e9;
+  const sharper = new Map<string, { img: SVGImageElement; full: string; r: number; have: number }>();
+  function sharpenLogos(openId?: string) {
+    if (!sharper.size) return;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const k = currentTransform.k;
+    let loads = 0;
+    for (const [id, s] of sharper) {
+      const n = nodeById.get(id);
+      if (!n || !(id === openId || onScreen(n))) continue;
+      const need = id === openId ? FULL_LOGO : 2 * s.r * k * dpr * (satScale.get(n) ?? 1); // the bubble's width in screen pixels
+      const want = need <= TINY_LOGO_PX * 1.15 ? TINY_LOGO_PX : need <= SMALL_LOGO_PX * 1.15 ? SMALL_LOGO_PX : FULL_LOGO;
+      if (want <= s.have) continue;
+      s.have = want;
+      if (want === FULL_LOGO) sharper.delete(id);
+      const url = want === SMALL_LOGO_PX ? smallLogo(s.full)! : s.full;
+      loads++;
+      const pre = new Image(); // fetched first, so the bubble never blanks while the larger copy loads
+      pre.onload = () => { if (s.have === want) s.img.setAttribute("href", url); };
+      pre.src = url;
+    }
+    if (loads) note("sharper logos", { n: loads, open: openId ?? null });
+  }
+  function sharpenWhenIdle() {
+    const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    window.setTimeout(() => { if (idle) idle(() => sharpenLogos(), { timeout: 3000 }); else sharpenLogos(); }, 1500);
   }
   // Structure per node: <circle.halo> (groups), <circle.ring> (main), <text.node-label>, <text.node-name>.
   nodeSel.each(function (this: SVGGElement, d) {
@@ -616,6 +701,9 @@ export function createGraph(
       .attr("fill", "none")
       .attr("stroke", "none")
       .attr("stroke-width", 0);
+    // An opaque disc behind the bubble: a dimmed bubble (another one hovered) no longer shows the lines under it
+    // running to its centre (Dec 6 bug).
+    if (d.sector !== "money-hub") sel.append("circle").attr("class", "backdrop").attr("r", nodeRadiusOf(d));
     if (d.kind === "coalition") {
       const r = coalitionRadius(d);
       const ring = sel
@@ -688,7 +776,9 @@ export function createGraph(
             sel.classed("has-logo", true); // sector rings keep their colour but get a white fill behind the logo
           })
           .on("error", function () { d3.select(this).remove(); });
-        queueLogo(img.node()!, d.logo);
+        const tiny = tinyLogo(d.logo)!;
+        if (tiny !== d.logo) sharper.set(d.id, { img: img.node()!, full: d.logo, r, have: TINY_LOGO_PX });
+        queueLogo(img.node()!, tiny);
       }
       sel
         .append("text")
@@ -698,6 +788,58 @@ export function createGraph(
         .call((t) => nameLines(t, d.name));
     }
   });
+
+  // Dec 6 (Nathan): groups with no logo. Bubbles 1G: a coalition gets a flat left-to-right gradient from a deeper to a
+  // lighter shade of its own color. Bubbles 2C: a group gets a white circle with its letters in its coalition's color.
+  // (Bubbles 3C, a group's own website icon: none of the groups with no logo has a usable one yet; see nkessel_LLM.log, Dec 6.)
+  {
+    const coalColor = new Map(data.coalitions.map((c) => [c.id, c.color || "#9ca3af"]));
+    const defs = svg.select<SVGDefsElement>("defs").empty() ? svg.insert("defs", ":first-child") : svg.select<SVGDefsElement>("defs");
+    const full = (hex: string) => (hex.length === 4 ? "#" + [...hex.slice(1)].map((c) => c + c).join("") : hex);
+    const toward = (hex: string, to: string, t: number) => {
+      const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+      const [a, b] = [rgb(full(hex)), rgb(to)];
+      return "#" + a.map((x, i) => Math.round(x + (b[i] - x) * t).toString(16).padStart(2, "0")).join("");
+    };
+    // WCAG contrast of two #rrggbb colors (1 to 21)
+    const contrast = (x: string, y: string) => {
+      const lum = (hex: string) => {
+        const [r, g, b] = [1, 3, 5].map((i) => parseInt(full(hex).slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const [a, b] = [lum(x), lum(y)].sort((m, n) => n - m);
+      return (a + 0.05) / (b + 0.05);
+    };
+    // The coalition's color, darkened (35% at least, as before) until the small letters read on the white circle at 4.5:1
+    const readableOnWhite = (hex: string) => {
+      let t = 0.35, c = toward(hex, "#0b0b12", t);
+      while (contrast(c, "#f8fafc") < 4.5 && t < 1) c = toward(hex, "#0b0b12", (t = Math.min(1, t + 0.05)));
+      return c;
+    };
+    const shade = (hex: string, dl: number) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(full(hex).slice(i, i + 2), 16) / 255);
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, dd = mx - mn;
+      let h = 0; const sat = dd ? dd / (1 - Math.abs(2 * l - 1)) : 0;
+      if (dd) h = mx === r ? ((g - b) / dd) % 6 : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4;
+      return `hsl(${(h * 60 + 360) % 360} ${Math.round(sat * 100)}% ${Math.round(Math.min(90, Math.max(10, l * 100 + dl)))}%)`;
+    };
+    nodeSel.each(function (this: SVGGElement, d) {
+      if (d.logo || d.sector) return;
+      const sel = d3.select(this);
+      if (d.kind === "coalition") {
+        if (!/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(d.color || "")) return;
+        const id = "nolog-" + String(d.id).replace(/[^a-z0-9_-]/gi, "_");
+        const g = defs.append("linearGradient").attr("id", id).attr("x1", "0").attr("y1", "0").attr("x2", "1").attr("y2", "0");
+        g.append("stop").attr("offset", "0%").attr("stop-color", shade(d.color!, -6));
+        g.append("stop").attr("offset", "100%").attr("stop-color", shade(d.color!, 10));
+        sel.select("circle.ring").attr("fill", `url(#${id})`);
+      } else {
+        const main = (d as OrgNode).coalition_ids.map((c) => coalColor.get(c)).find((c) => !!c && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) || "#a78bfa";
+        sel.select("circle.ring").attr("fill", "#f8fafc").style("stroke", "none");
+        sel.select("text.node-label").style("fill", readableOnWhite(main));
+      }
+    });
+  }
 
   // ----- Always-on items: every group's events / projects / actions ring it on one orbit -----
   // The orbit never changes with zoom, so zooming never reshuffles the map. Far out the items are small dots; zoom
@@ -1054,6 +1196,7 @@ export function createGraph(
         event.stopPropagation();
         const cb2 = (inner.select("circle").node() as SVGCircleElement).getBoundingClientRect();
         const wb = wrap.getBoundingClientRect();
+        if (b.kind !== "thought") { if (!dragBlocked()) zoomToItem(b, n, inner.select("circle").node() as SVGCircleElement); return; }
         showCard(b, { x: cb2.left - wb.left + cb2.width / 2, y: cb2.top - wb.top + cb2.height / 2, r: cb2.width / 2 }, n);
       });
     });
@@ -1084,6 +1227,7 @@ export function createGraph(
     if (!satsReady || !settings.alwaysShow || satMode !== 1) return;
     const todo = allNodes.filter((n) => satLevel.get(n.id) !== 1 && onScreen(n) && (nodeSel.filter((d) => d.id === n.id).style("display") !== "none") && satItemsOf(n).length);
     if (!todo.length) return;
+    note("draw item icons", { n: todo.length, k: +currentTransform.k.toFixed(2) });
     const token = ++detailToken;
     const BATCH = 8;
     let done = 0;
@@ -1122,6 +1266,7 @@ export function createGraph(
       const sel = d3.select(this);
       const r = nodeRadiusOf(d);
       sel.select<SVGCircleElement>("circle.ring").attr("r", r);
+      sel.select<SVGCircleElement>("circle.backdrop").attr("r", r);
       sel.select<SVGGElement>("g.capitol-icon").attr("transform", capitolTransform(r));
       const s = r * LOGO_SCALE * (d.kind === "coalition" ? 0.82 : 1);
       sel.select<SVGImageElement>("image.node-logo")
@@ -1310,20 +1455,79 @@ export function createGraph(
     trailItems();
   });
 
-  // Auto-fit once the simulation has settled enough
+  // A still first view (Nov 13). The layout used to unfold on screen for several seconds, and the page reloads once
+  // when newer data arrives from the sheet, which laid everything out again. Now:
+  //  - when this device has seen the map with the same settings, each group starts where it settled last time, so
+  //    the map hardly moves (also across that reload);
+  //  - otherwise the layout is worked out ahead, behind the loading screen, for up to half a second;
+  //  - the view is fitted once, then again (smoothly) only if the map ended up noticeably bigger or smaller.
+  // The fitting stops as soon as the visitor moves the map themselves.
+  const layoutSig = [settings.showBubbles, allNodes.filter((n) => n.sector).length, settings.repelForce, settings.coalitionRepel,
+    settings.centerForce, settings.linkForce, settings.linkDistance, settings.nodeSize].join("|");
+  let mapHash = 0;
+  for (const ch of data.coalitions.map((c) => c.id).sort().join(",")) mapHash = (mapHash * 31 + ch.charCodeAt(0)) | 0;
+  const LAYOUT_KEY = `openthink.layout.${location.pathname}.${mapHash}`;
+  let restored = 0;
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "null") as { at: number; sig: string; pos: Record<string, [number, number]> } | null;
+    if (saved && saved.sig === layoutSig && Date.now() - saved.at < 30 * 86400000) {
+      for (const n of allNodes) {
+        const p = saved.pos[n.id];
+        if (p) { n.x = p[0]; n.y = p[1]; n.vx = 0; n.vy = 0; restored++; }
+      }
+      if (restored && restored < allNodes.length) {
+        // a group that is new since then starts next to a group it is linked to
+        const has = new Set(allNodes.filter((n) => saved.pos[n.id]).map((n) => n.id));
+        for (const l of allLinks) {
+          const a = l.source as GraphNode, b = l.target as GraphNode;
+          if (typeof a !== "object" || typeof b !== "object") continue;
+          const [from, to] = has.has(a.id) && !has.has(b.id) ? [a, b] : has.has(b.id) && !has.has(a.id) ? [b, a] : [null, null];
+          if (!from || !to) continue;
+          to.x = (from.x ?? 0) + (Math.random() - 0.5) * 80; to.y = (from.y ?? 0) + (Math.random() - 0.5) * 80;
+          has.add(to.id);
+        }
+      }
+    }
+  } catch { /* private mode: lay out from scratch */ }
+  if (restored >= allNodes.length * 0.7) {
+    sim.alpha(restored === allNodes.length ? 0.03 : 0.1); // a nudge only
+  } else {
+    const until = performance.now() + (lowPower() || weakDevice() ? 250 : 500);
+    while (sim.alpha() > 0.05 && performance.now() < until) sim.tick();
+  }
+  const saveLayout = () => {
+    if (focusId || !allNodes.length) return; // an opened group moves the others aside
+    const pos: Record<string, [number, number]> = {};
+    for (const n of allNodes) if (n.x !== undefined && n.y !== undefined) pos[n.id] = [Math.round(n.x), Math.round(n.y)];
+    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ at: Date.now(), sig: layoutSig, pos })); } catch { /* full */ }
+  };
+  window.addEventListener("pagehide", saveLayout);
+
   let didInitialFit = false;
+  let visitorMoved = false;
+  for (const type of ["wheel", "pointerdown", "touchstart"]) {
+    svg.node()!.addEventListener(type, () => { visitorMoved = true; }, { capture: true, passive: true, once: true });
+  }
+  fitToView(false); // the very first frame already shows everything
+  const lastFit = () => {
+    if (didInitialFit) return;
+    didInitialFit = true;
+    if (visitorMoved || focusId) return;
+    const before = currentTransform;
+    const t = fitTransform();
+    if (!t) return;
+    const { w, h } = dimensions();
+    const off = Math.abs(t.k / before.k - 1) > 0.08 || Math.abs(t.x - before.x) > w * 0.06 || Math.abs(t.y - before.y) > h * 0.06;
+    if (off) fitToView(true);
+  };
   sim.on("end", () => {
     if (largePrint()) scheduleNameCull();
-    if (didInitialFit) return;
-    didInitialFit = true;
-    fitToView(false);
+    if (layoutSig === [settings.showBubbles, allNodes.filter((n) => n.sector).length, settings.repelForce, settings.coalitionRepel,
+      settings.centerForce, settings.linkForce, settings.linkDistance, settings.nodeSize].join("|")) saveLayout();
+    lastFit();
   });
   // Fallback in case "end" doesn't fire in time (large graphs)
-  setTimeout(() => {
-    if (didInitialFit) return;
-    didInitialFit = true;
-    fitToView(false);
-  }, 2500);
+  setTimeout(lastFit, 4000);
 
   /** If nothing is on screen (panned away, zoomed past everything, or the pane was hidden), reset the view. */
   function ensureInView() {
@@ -1338,7 +1542,25 @@ export function createGraph(
   setInterval(ensureInView, 3000);
   window.addEventListener("resize", () => setTimeout(ensureInView, 200));
 
+  /** The whole-map view that "Reset view" goes back to; the button shows only while the map is somewhere else. */
+  function syncReset() {
+    if (!homeT) return; // before the map's first fit (zoom events can come while the map is still being built)
+    let moved = !!focusId;
+    if (!moved) {
+      const t = currentTransform, { w, h } = dimensions();
+      moved = Math.abs(t.k / homeT.k - 1) > 0.04 || Math.abs(t.x - homeT.x) > w * 0.04 || Math.abs(t.y - homeT.y) > h * 0.04;
+    }
+    resetBtn.classList.toggle("shown", moved);
+  }
   function fitToView(animate = true) {
+    const t = fitTransform();
+    if (!t) return;
+    homeT = t;
+    const target = animate ? svg.transition().duration(600) : svg;
+    target.call(zoom.transform, t);
+  }
+  /** The view that shows the whole map (its main cluster), or null when nothing is placed yet. */
+  function fitTransform(): d3.ZoomTransform | null {
     let xs: number[] = [];
     let ys: number[] = [];
     const keep: number[][] = []; // the money layer's groups are always in the first view, never trimmed as strays
@@ -1356,7 +1578,7 @@ export function createGraph(
       ys.push(n.y - r - 14, n.y + r + 14);
       if (n.sector === "opposition" || n.sector === "money-hub") keep.push([n.x - r, n.x + r, n.y - r - 14, n.y + r + 14]);
     });
-    if (!xs.length) return;
+    if (!xs.length) return null;
     // Fit the main cluster: a few unconnected orgs drift far out and would otherwise shrink
     // everything (tiny on phones). They stay reachable by panning or zooming out.
     const q = (arr: number[], p: number) => {
@@ -1378,9 +1600,7 @@ export function createGraph(
     const scale = Math.min(w / bw, h / bh, 1.6);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
-    const t = d3.zoomIdentity.translate(-cx * scale, -cy * scale).scale(scale);
-    const target = animate ? svg.transition().duration(600) : svg;
-    target.call(zoom.transform, t);
+    return d3.zoomIdentity.translate(-cx * scale, -cy * scale).scale(scale);
   }
 
   // ----- Visibility filtering -----
@@ -1502,15 +1722,135 @@ export function createGraph(
     return ids;
   }
 
-  function showCard(b: Bubble, anchor?: { x: number; y: number; r: number }, ownerNode?: GraphNode) {
-    if (dragBlocked()) return;
+  /**
+   * An item was clicked (or picked in the search): bring it to the upper middle of the map, a little closer, and
+   * open its card right under it (Nov 12). The card has the way back: to its group, or to the whole map.
+   */
+  let itemZoomToken = 0;
+  /** The zoom the last item click flew to, so clicking again (the same item or another) pans without zooming further in (Dec 6). */
+  let itemZoomK: number | null = null;
+  function zoomToItem(b: Bubble, owner: GraphNode, circle: SVGCircleElement) {
+    const token = ++itemZoomToken;
+    focusCard.style.display = "none";
+    // Where the item is, in map coordinates (the same whatever the zoom).
+    const where = (): DOMPoint | null => {
+      const ctm = (root.node() as SVGGElement).getScreenCTM();
+      const cr = circle.getBoundingClientRect();
+      return ctm && cr.width ? new DOMPoint(cr.left + cr.width / 2, cr.top + cr.height / 2).matrixTransform(ctm.inverse()) : null;
+    };
+    // A group that has just opened is still spreading its moons out: wait until this one has stopped moving.
+    let last = where();
+    let tries = 0;
+    const settle = () => {
+      if (token !== itemZoomToken) return;
+      const now = where();
+      const still = !!last && !!now && Math.hypot(now.x - last.x, now.y - last.y) < 0.6;
+      last = now;
+      if (still || ++tries > 30) fly(now);
+      else window.setTimeout(settle, 90);
+    };
+    window.setTimeout(settle, 90);
+    const fly = (g: DOMPoint | null) => {
+    if (!g) { showCard(b, undefined, owner, true); return; }
+    const { h: vh } = dimensions();
+    // Already at the zoom an earlier item click chose (the user hasn't zoomed since): stay there rather than going closer each click.
+    const kept = itemZoomK !== null && Math.abs(currentTransform.k - itemZoomK) < 0.02 ? itemZoomK : null;
+    const k = kept ?? Math.max(currentTransform.k, Math.min(2.2, currentTransform.k * 1.5));
+    itemZoomK = k;
+    const oy = -vh * 0.22; // above the middle, so the card fits below
+    const t = d3.zoomIdentity.translate(-g.x * k, oy - g.y * k).scale(k);
+    const done = () => {
+      if (token !== itemZoomToken) return;
+      const wb = wrap.getBoundingClientRect();
+      const now = circle.isConnected ? circle.getBoundingClientRect() : null;
+      const anchor = now && now.width
+        ? { x: now.left - wb.left + now.width / 2, y: now.top - wb.top + now.height / 2, r: now.width / 2 }
+        : { x: wb.width / 2, y: wb.height / 2 + oy, r: 18 };
+      showCard(b, anchor, owner, true);
+      // The map may still be drawing the new zoom (and the moons shifting with it): keep the card under the item for a moment.
+      let n = 0;
+      const follow = () => {
+        if (token !== itemZoomToken || focusCard.style.display === "none" || !circle.isConnected) return;
+        const c = circle.getBoundingClientRect();
+        const w = wrap.getBoundingClientRect();
+        if (c.width) placeCard({ x: c.left - w.left + c.width / 2, y: c.top - w.top + c.height / 2, r: c.width / 2 });
+        if (++n < 8) window.setTimeout(follow, 160);
+      };
+      window.setTimeout(follow, 160);
+    };
+    if (lowPower()) { svg.call(zoom.transform, t); window.setTimeout(done, 120); }
+    else svg.transition().duration(450).call(zoom.transform, t).on("end", done).on("interrupt", () => { /* the user took over */ });
+    };
+  }
+  /** The item's moon around the opened group, by item id (filled in by enterFocus). */
+  const moonById = new Map<string, { b: Bubble; circle: SVGCircleElement }>();
+  let focusHome: d3.ZoomTransform | null = null;
+  function focusOnItem(ownerId: string, itemId: string) {
+    const owner = nodeById.get(ownerId);
+    if (!owner) return;
+    const viaPane = () => {
+      // not drawn as a moon (a past item, a kind switched off, or the classic view): its details pane instead
+      const b = bubblesFor(owner).find((x) => x.id === itemId) ?? allItemBubble(owner, itemId);
+      if (b && b.kind !== "thought" && cb.onItemClick) cb.onItemClick(b.kind, b.item as Project | CoalitionEvent | Action, owner);
+      else cb.onNodeClick(owner);
+    };
+    const go = () => {
+      const m = moonById.get(itemId);
+      if (!m || focusId !== ownerId) { viaPane(); return; }
+      zoomToItem(m.b, owner, m.circle);
+    };
+    if (focusId === ownerId && moonById.has(itemId)) { go(); return; }
+    enterFocus(ownerId);
+    api.setSelectedNode(owner);
+    if (!settings.showBubbles) { viaPane(); return; }
+    window.setTimeout(go, 700); // once the group has opened; zoomToItem then waits for the moon to stop moving
+  }
+  /** An item of this group whether or not it is currently drawn (past items included). */
+  function allItemBubble(owner: GraphNode, itemId: string): Bubble | undefined {
+    const lists: [BubbleKind, { id: string; name: string }[]][] = [
+      ["project", owner.kind === "org" ? orgProjects(data, owner) : owner.projects],
+      ["event", owner.kind === "org" ? orgEvents(data, owner) : owner.events],
+      ["action", owner.kind === "org" ? orgActions(data, owner) : owner.actions || []],
+    ];
+    for (const [kind, xs] of lists) {
+      const x = xs.find((i) => i.id === itemId);
+      if (x) return { id: x.id, kind, label: x.name, glyph: "", r: BUBBLE_R, item: x as Project | CoalitionEvent | Action };
+    }
+    return undefined;
+  }
+
+  function showCard(b: Bubble, anchor?: { x: number; y: number; r: number }, ownerNode?: GraphNode, onMap = false) {
+    if (dragBlocked() && !onMap) return;
     const owner = ownerNode ?? (focusId ? nodeById.get(focusId) ?? null : null);
-    if (b.kind !== "thought" && owner && cb.onItemClick) {
+    if (b.kind !== "thought" && owner && cb.onItemClick && !onMap) {
       focusCard.style.display = "none";
       cb.onItemClick(b.kind, b.item as Project | CoalitionEvent | Action, owner);
       return;
     }
     while (focusCard.firstChild) focusCard.removeChild(focusCard.firstChild);
+    focusCard.classList.toggle("item-card", onMap);
+    if (onMap && owner) {
+      // The way back: to the group this belongs to, or out to the whole map.
+      const short = (owner as { abbrev?: string }).abbrev || shorten(owner.name, 22);
+      const toGroup = h("button", { class: "focus-card-nav", type: "button", title: `Back to ${owner.name}` }, `\u2190 ${short}`);
+      toGroup.addEventListener("click", (e) => {
+        e.stopPropagation();
+        itemZoomToken++;
+        focusCard.style.display = "none";
+        if (focusId === owner.id && focusHome) svg.transition().duration(450).call(zoom.transform, focusHome);
+        else { enterFocus(owner.id); api.setSelectedNode(owner); }
+      });
+      const toMap = h("button", { class: "focus-card-nav", type: "button" }, "Whole map");
+      toMap.addEventListener("click", (e) => {
+        e.stopPropagation();
+        itemZoomToken++;
+        focusCard.style.display = "none";
+        beforeFocus = null;
+        if (focusId) { exitFocus(); cb.onNodeDeselect?.(owner); }
+        else fitToView(true);
+      });
+      focusCard.appendChild(h("div", { class: "focus-card-navrow" }, toGroup, toMap));
+    }
     const it = b.item as Thought & Project & CoalitionEvent & Action;
     const kindLabel =
       b.kind === "thought" ? { topic: "Thinking · topic", decision: "Thinking · decision", question: "Thinking · open question", update: "Thinking · update" }[(it as Thought).kind] || "Thinking"
@@ -1537,6 +1877,18 @@ export function createGraph(
     if (b.kind !== "thought") {
       const btns = itemButtons(b.kind, it as { rsvp_link?: string; link?: string });
       if (btns) focusCard.appendChild(btns);
+    }
+    if (onMap && owner && b.kind !== "thought") {
+      focusCard.insertBefore(h("div", { class: "focus-card-owner" }, owner.name), focusCard.querySelector(".focus-card-meta, .focus-card-text, .item-buttons"));
+      if (cb.onItemClick) {
+        const more = h("button", { class: "focus-card-more", type: "button" }, "Full details \u203a");
+        more.addEventListener("click", (e) => {
+          e.stopPropagation();
+          focusCard.style.display = "none";
+          cb.onItemClick!(b.kind as "event" | "project" | "action", b.item as Project | CoalitionEvent | Action, owner);
+        });
+        focusCard.appendChild(more);
+      }
     }
     if (b.kind !== "thought") focusCard.appendChild(staleNotice(b.kind, ownerNode ?? (focusId ? nodeById.get(focusId) ?? null : null), (b.item as { needs_info?: boolean }).needs_info, (b.item as { verified?: boolean }).verified, b.item as never));
     focusCard.style.visibility = "hidden";
@@ -1622,8 +1974,8 @@ export function createGraph(
       ic.append("path").attr("d", "M0 3 C-8 3 -10 -3 -10 -6 C-4 -6 0 -3 0 3");
       ic.append("path").attr("d", "M0 -1 C0 -7 4 -11 10 -11 C10 -5 6 -1 0 -1");
     } else if (kind === "volunteer") {
-      // a person (head and shoulders) with one hand raised: "I'll help"
-      for (const d of [VOL_HEAD, VOL_BODY, VOL_ARM, VOL_FINGERS]) ic.append("path").attr("d", d);
+      // the volunteer icon chosen in kinds.config.ts (default: a raised open hand, "count me in")
+      for (const d of ICON_PATHS.volunteer) ic.append("path").attr("d", d);
     } else if (kind === "action") {
       ic.append("path").attr("class", "check").attr("d", "M-7 0.5 L-2.2 5.5 L7.5 -5");
     }
@@ -1712,7 +2064,9 @@ export function createGraph(
   }
 
   function enterFocus(id: string) {
+    note("open group", { id, k: +currentTransform.k.toFixed(2) });
     parent.classList.add("focus-on"); // shows the "Sizes in this view" panel (controls.ts)
+    sharpenLogos(id);
     const n = nodeById.get(id);
     if (!n) return;
     if (!settings.showBubbles) {
@@ -1725,6 +2079,9 @@ export function createGraph(
     }
     if (!focusId) beforeFocus = currentTransform; // closing the group returns here
     if (focusId && focusId !== id) exitFocus(false);
+    // Opened fresh, the group grows in step with the camera; re-opened in place (a settings change), it just updates.
+    const regrow = refocusId !== id;
+    refocusId = null;
     for (const o of pinnedMembers) { o.fx = null; o.fy = null; }
     focusId = id;
     nodeSel.classed("sats-hidden", (d) => d.id === id); // its items are already bubbles around it
@@ -1738,7 +2095,9 @@ export function createGraph(
     const bubbles = settings.showBubbles ? allBubbles.filter(kindVisible) : [];
     // The opened group shows a little larger (CSS scales it; the ring makes room for it).
     const fs = Math.max(2.5 * settings.focusSize, Math.min(16 * settings.focusSize, (FOCUS_PLANET_R * settings.focusSize) / nodeRadiusOf(n)));
-    nodeSel.classed("focused", (d) => d.id === id).filter((d) => d.id === id).style("--fs", String(fs));
+    const openEl = nodeSel.classed("focused", (d) => d.id === id).filter((d) => d.id === id);
+    if (regrow) openEl.classed("growing", true).style("--fs", "1"); // frame() below grows it with the camera
+    else openEl.style("--fs", String(fs));
     const nodeR = nodeRadiusOf(n) * fs;
     moonScale = settings.focusMoonSize * Math.min(3, Math.max(1, (0.16 * nodeR) / BUBBLE_R));
     const MB = BUBBLE_R * moonScale; // a moon's radius as drawn
@@ -1753,6 +2112,7 @@ export function createGraph(
     // Bigger orgs take the inner rows.
     pinnedMembers = [];
     memberHome.clear();
+    satScale.clear();
     let memberRX = 0;
     let memberRY = 0;
     {
@@ -1783,6 +2143,7 @@ export function createGraph(
         const drawnR = (o: GraphNode) => nodeRadiusOf(o) * (n.kind === "org" ? linkScale(o) : ss);
         nodeSel.filter((d) => n.kind === "org" && d.kind === "coalition").style("--ls", (d) => String(Math.max(0.5, linkScale(d))));
         pinnedMembers.sort((a, b) => drawnR(b) - drawnR(a));
+        for (const o of pinnedMembers) satScale.set(o, drawnR(o) / nodeRadiusOf(o));
         const maxR = Math.max(...pinnedMembers.map((o) => drawnR(o)));
         // Spacing matches the collision size, so neighbours on a row never shove each other while their springs
         // pull them back (that tug-of-war made a crowded ring rock).
@@ -1868,6 +2229,7 @@ export function createGraph(
     lastPos.delete(id);
     focusGroup.selectAll("*").remove();
     focusGroup.attr("transform", `translate(${cx},${cy})`);
+    moonById.clear();
     const bubbleEls: SVGGElement[] = [];
     const bubbleAngles: number[] = [];
     const bubbleLines: SVGLineElement[] = [];
@@ -1895,9 +2257,13 @@ export function createGraph(
       // Beside the moon: its full name and one line of when / what, reading away from the planet.
       bubbleLabels.push(radialLabel(g as unknown as d3.Selection<SVGGElement, unknown, null, undefined>, a, b.r + 6, fullName(b), itemMeta(b), 11, 24)
         .attr("class", `moon-label k-${b.kind}`).node()!);
+      const moonCircle = g.select("circle").node() as SVGCircleElement;
+      if (b.kind !== "thought") moonById.set(b.id, { b, circle: moonCircle });
       outer.on("click", (event: Event) => {
         event.stopPropagation();
-        const cb2 = (g.select("circle").node() as SVGCircleElement).getBoundingClientRect();
+        if (dragBlocked()) return;
+        if (b.kind !== "thought") { zoomToItem(b, n, moonCircle); return; }
+        const cb2 = moonCircle.getBoundingClientRect();
         const wb = wrap.getBoundingClientRect();
         showCard(b, { x: cb2.left - wb.left + cb2.width / 2, y: cb2.top - wb.top + cb2.height / 2, r: cb2.width / 2 });
       });
@@ -1958,7 +2324,8 @@ export function createGraph(
     const radius = new Map<GraphNode, number>();
     const rOf = (o: GraphNode) => {
       let r = radius.get(o);
-      if (r === undefined) radius.set(o, (r = o === n ? nodeR + 10 : collideRadius(o)));
+      // satellites push each other at the size they're drawn (4× by default), so dragging one moves the others aside
+      if (r === undefined) radius.set(o, (r = o === n ? nodeR + 10 : Math.max(collideRadius(o), nodeRadiusOf(o) * (satScale.get(o) ?? 0) + 2)));
       return r;
     };
     sim.force("memberPull", memberHome.size ? (alpha: number) => {
@@ -2050,7 +2417,7 @@ export function createGraph(
     while (focusBar.firstChild) focusBar.removeChild(focusBar.firstChild);
     const count = (k: BubbleKind | "volunteer") => k === "volunteer" ? allBubbles.filter(isRoleB).length
       : allBubbles.filter((b) => b.kind === k && !isRoleB(b)).length;
-    const back = h("button", { class: "focus-back", type: "button", "aria-label": "Back to the whole network" }, "← Back", h("span", { class: "focus-back-more" }, " to network"));
+    const back = h("button", { class: "focus-back", type: "button", "aria-label": "Back to full map" }, "← Back", h("span", { class: "focus-back-more" }, " to full map"));
     back.addEventListener("click", () => exitFocus());
     focusBar.appendChild(back);
     focusBar.appendChild(h("strong", { class: "focus-title" }, n.name));
@@ -2064,13 +2431,8 @@ export function createGraph(
       stat("volunteer", "Volunteer roles"),
     );
     focusBar.appendChild(legend);
-    const classicBtn = h("button", { class: "focus-back focus-classic", type: "button", title: "From now on, clicking a group only opens its details panel (turn back on in Map settings)" }, "Don't zoom in on click");
-    classicBtn.addEventListener("click", () => setViewMode(false));
-    focusBar.appendChild(classicBtn);
-    if (!count("thought")) {
-      focusBar.appendChild(h("div", { class: "focus-note" },
-        "Public thinking (what this group is discussing, decisions it made, open questions) will show here once it shares some. Point people can add it with the + button."));
-    }
+    // Dec 6 (Nathan): "no need to have a "don't zoom on click" button, and don't say that "public thinking will show
+    // here" line". (Zooming in on click can still be turned off in Map settings.)
     focusBar.appendChild(h("span", { class: "focus-more" }, "Details ›"));
     focusBar.classList.add("tappable");
     focusBar.onclick = (ev) => {
@@ -2084,8 +2446,11 @@ export function createGraph(
     // Zoom so the planet, its moons and its satellites all fit in the part of the map you can actually see:
     // below the group's bar and (when the details panel is open over the map) left of it. It used to fill the whole
     // map width, so satellites and moon names sat under the panel and the top satellite under the bar.
-    const outer = Math.max(ringR + (BUBBLE_R + LABEL_REACH) * moonScale + 20, memberRX + 70);
-    const outerY = Math.max(ringR + BUBBLE_R * moonScale + 50, memberRY + 90);
+    // Dec 6 (Nathan): "I'd love to be a bit more zoomed in when clicked, so the orgs items are easily viewed". A group
+    // with items is framed on its items and their names; its coalitions and partner groups may run past the edges.
+    // A group with no items still frames its partners, as before.
+    const outer = bubbles.length ? ringR + (BUBBLE_R + LABEL_REACH) * moonScale + 16 : Math.max(nodeR + 120, memberRX + 70);
+    const outerY = bubbles.length ? ringR + (BUBBLE_R + 46) * moonScale + 12 : Math.max(nodeR + 120, memberRY + 90);
     const frame = () => {
       const wr = wrap.getBoundingClientRect();
       const { w, h: vh } = dimensions();
@@ -2104,7 +2469,21 @@ export function createGraph(
       const vcx = ((left + right) / 2 - (wr.left + wr.width / 2)) * sx;
       const vcy = ((top + bottom) / 2 - (wr.top + wr.height / 2)) * sy;
       const t = d3.zoomIdentity.translate(vcx - cx * scale, vcy - cy * scale).scale(scale);
-      svg.transition().duration(600).call(zoom.transform, t);
+      focusHome = t; // an item card's "back to the group" returns here
+      const move = svg.transition().duration(600).call(zoom.transform, t);
+      if (!regrow) return;
+      // Dec 6 (Nathan): it "zooms in then zooms out". The group used to grow on its own (CSS, 0.4s) while the camera
+      // pulled back (0.6s). Now it grows frame by frame with the camera.
+      // Dec 6 (Nathan): "it waits until it's zoomed in for the bubble to grow, where the items grow as the view zooms
+      // in". Its extra size now keeps pace with the zoom itself (how far the camera has got), so it grows from the start.
+      const k0 = currentTransform.k, k1 = t.k;
+      move.tween("grow", () => (u: number) => {
+        const k = currentTransform.k || 1;
+        const p = Math.abs(k1 - k0) > 1e-6 ? Math.min(1, Math.max(0, (k - k0) / (k1 - k0))) : u;
+        openEl.style("--fs", String(1 + (fs - 1) * p));
+      }).on("end.grow interrupt.grow", () => {
+        if (focusId === id) openEl.classed("growing", false).style("--fs", String(fs));
+      });
     };
     // after this click has opened (or not) the details panel
     requestAnimationFrame(() => requestAnimationFrame(frame));
@@ -2112,7 +2491,12 @@ export function createGraph(
   }
 
   function exitFocus(fit = true) {
+    note("close group", { k: +currentTransform.k.toFixed(2) });
     if (!focusId) return;
+    if (!fit) refocusId = focusId;
+    const closing = fit ? nodeSel.filter((d) => d.id === focusId) : null;
+    moonById.clear();
+    focusHome = null;
     const n = nodeById.get(focusId);
     if (n) {
       n.fx = null;
@@ -2132,6 +2516,7 @@ export function createGraph(
     sim.force("charge", chargeForce);
     sim.force("collide", collideForce);
     memberHome.clear();
+    satScale.clear();
     linkForce.strength(linkStrengthFor);
     xForce.strength(centerStrengthFor);
     yForce.strength(centerStrengthFor);
@@ -2153,13 +2538,29 @@ export function createGraph(
     focusBar.style.display = "none";
     wrap.classList.remove("focusing");
     focusCard.style.display = "none";
-    // back to the view from before the group was opened (or the whole network)
-    if (fit) setTimeout(() => {
-      if (focusId) return;
-      if (beforeFocus) svg.transition().duration(600).call(zoom.transform, beforeFocus);
-      else fitToView(true);
+    // Back to the view from before the group was opened (or the whole network), starting right away, while the
+    // group shrinks back in step with the camera (Dec 6: it used to shrink first, then the camera swooped back in).
+    if (fit) {
+      const target = beforeFocus ?? fitTransform();
+      if (!beforeFocus && target) homeT = target;
       beforeFocus = null;
-    }, 450);
+      const el = closing!;
+      const startFs = parseFloat(el.style("--fs")) || 1;
+      const done = () => {
+        el.classed("unfocusing", false);
+        if (!el.classed("focused")) el.classed("growing", false).style("--fs", null);
+      };
+      if (target) {
+        el.classed("growing", true).classed("unfocusing", true); // still drawn at its open size, shrunk below
+        const s0 = currentTransform.k * startFs;
+        svg.transition().duration(600).call(zoom.transform, target)
+          .tween("shrink", () => (u: number) => {
+            const k = currentTransform.k || 1;
+            el.style("--fs", String((s0 * Math.pow(target.k / s0, u)) / k));
+          })
+          .on("end.shrink interrupt.shrink", done);
+      } else done();
+    }
     sim.alpha(0.6).restart();
   }
 
@@ -2170,7 +2571,7 @@ export function createGraph(
 
   const api: Graph = {
     orgLinkToggle() {
-      return toggle;
+      return toggleBlock;
     },
     setVisibleCoalitions(ids) {
       visibleCoalitions = new Set(ids);
@@ -2182,6 +2583,9 @@ export function createGraph(
     },
     focusOnNode(id) {
       enterFocus(id);
+    },
+    focusOnItem(ownerId, itemId) {
+      focusOnItem(ownerId, itemId);
     },
     focusOnCoalition(id) {
       enterFocus(id);

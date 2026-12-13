@@ -1,21 +1,18 @@
 /**
- * Climate Organization Map — forms + spreadsheet backend (the region comes from the map's website: see REGION below)
+ * Climate Organization Map — spreadsheet backend (the region comes from the map's website: see REGION below)
  * ---------------------------------------
  * Paste this whole file into the map's data Google Sheet:
  *   Extensions → Apps Script → replace Code.gs → Save. (Easiest: copy <your map's address>/apps-script.txt, which is
- *   this file and Confirm.gs together, always the version your site was built with.)
- * Then reload the sheet and run  <map name> → Set up sheet + forms  once. It asks for your map's web address (to read
+ *   this file, Confirm.gs and SignIn.gs together, always the version your site was built with.)
+ * Then reload the sheet and run  <map name> → Set up sheet  once. It asks for your map's web address (to read
  * its name and state from map.config.ts) and your core team's emails; nothing in this file needs editing.
  *
  * What it does
  *  - Loads the current map data from GitHub into the tabs (only if they're empty).
- *  - Builds four Google Forms linked to this sheet and shares them with the admins:
- *      1. Update your organization (incl. which orgs you work with, and how often)
- *      2. Add or edit an event
- *      3. Add or edit a project
- *      4. Send feedback
- *  - The three data forms require Google sign-in and record the verified email.
- *    A change is applied only if that email may edit that org/coalition (Editors tab);
+ *  - People add and update groups with the map's own forms (they sign in on the map; see SignIn.gs and Confirm.gs).
+ *    New maps get no Google Forms (Dec 6, Nathan: drop them "unless there's a reason to keep them").
+ *    A sheet that already has Google Forms (the MA map's older ones) keeps them working, and their menu items stay.
+ *  - A change is applied only if the signed-in email may edit that org/coalition (Editors tab);
  *    otherwise it waits in "Needs Review" and the admins get an email.
  *  - Every submission is recorded in Change Log (old → new values, who, and any flag).
  *  - Every question is optional except "which one is this about?", so point-people only
@@ -42,6 +39,7 @@ var DEFAULT_REGION = {
   center: { lat: 39.83, lng: -98.58 },      // where a group with no address yet is placed (the site's REGION.fallback)
   exampleTowns: 'a town or region, statewide',                     // hint on the org form's town question
   exampleOrgs: ['Sunrise Movement — monthly', 'Sierra Club — a few times a year'], // hint on "who do you work with"
+  googleClientId: '',                        // "Sign in with Google" (map.config.ts googleClientId; SignIn.gs)
 };
 var REGION = loadRegion_();
 /** DEFAULT_REGION with the website's settings (saved by connectSite_) on top. */
@@ -56,7 +54,7 @@ function loadRegion_() {
   return r;
 }
 /** The map's web address, ending in "/" (script property SITE_URL), or '' before setup. */
-function siteUrl_() {
+function mapSiteUrl_() {
   var u = '';
   try { u = PropertiesService.getScriptProperties().getProperty('SITE_URL') || ''; } catch (e) { /* tests */ }
   u = String(u).trim();
@@ -69,7 +67,7 @@ function connectSite_(url) {
   var props = PropertiesService.getScriptProperties();
   var prev = props.getProperty('SITE_URL');
   if (url !== undefined) props.setProperty('SITE_URL', url);
-  var base = siteUrl_();
+  var base = mapSiteUrl_();
   if (!base) return 'No web address given.';
   var region;
   try {
@@ -85,13 +83,14 @@ function connectSite_(url) {
   props.setProperty('REGION_JSON', JSON.stringify({
     title: region.title, stateName: region.stateName, stateCode: region.stateCode, bounds: region.bounds,
     center: region.center, exampleTowns: region.exampleTowns, exampleOrgs: region.exampleOrgs,
+    googleClientId: region.googleClientId || '',
   }));
   REGION = loadRegion_();
   return '';
 }
 /** Asks for the map's web address when the sheet doesn't have it yet. false = cancelled or not reachable. */
 function ensureSite_(ui) {
-  if (siteUrl_()) {
+  if (mapSiteUrl_()) {
     var err = connectSite_(); // read it again: the name or state may have changed
     if (!err || PropertiesService.getScriptProperties().getProperty('REGION_JSON')) return true; // offline: keep the saved one
     ui.alert(err);
@@ -129,7 +128,7 @@ function ensureAdmins_(ui) {
 /** Menu: read the map's name and state from its website again (or point the sheet at a new address). */
 function connectToSite() {
   var ui = SpreadsheetApp.getUi();
-  var cur = siteUrl_();
+  var cur = mapSiteUrl_();
   var res = ui.prompt('Connect to the map\'s website',
     (cur ? 'Now connected to ' + cur + '\nLeave blank to read it again, or paste a new address.' : 'Paste your map\'s address, e.g. https://yourname.github.io/your-repo/'),
     ui.ButtonSet.OK_CANCEL);
@@ -149,6 +148,33 @@ function adminEmails_() {
   var raw = PropertiesService.getScriptProperties().getProperty('ADMIN_EMAILS') || '';
   return raw.split(/[,;\s]+/).map(function (e) { return e.trim().toLowerCase(); }).filter(function (e) { return /@/.test(e); });
 }
+/**
+ * Every automated email (login links, confirmations, review alerts, notes to submitters) goes through here.
+ * Who it comes from (Script properties, Project settings → Script properties; all optional):
+ *  - MAIL_FROM: the address to send from. Gmail only allows an address the deploying account has set up and
+ *    verified under Gmail → Settings → Accounts → "Send mail as" (e.g. the shared team account). If it isn't one
+ *    of those, the email still goes out, from the deploying account, with replies going to MAIL_FROM.
+ *  - MAIL_NAME: the sender name people see (default: the map's title).
+ *  - MAIL_REPLY_TO: where replies go (default: MAIL_FROM).
+ * If the shared team account itself deploys the web app, leave MAIL_FROM blank: mail already comes from it.
+ */
+function sendMail_(to, subject, body, replyToOverride) {
+  var p = PropertiesService.getScriptProperties();
+  var from = String(p.getProperty('MAIL_FROM') || '').trim().toLowerCase();
+  var replyTo = String(replyToOverride || '').trim() || String(p.getProperty('MAIL_REPLY_TO') || '').trim() || from;
+  var opts = { name: String(p.getProperty('MAIL_NAME') || '').trim() || REGION.title };
+  if (replyTo) opts.replyTo = replyTo;
+  if (from && typeof GmailApp !== 'undefined') {
+    var aliases = [];
+    try { aliases = GmailApp.getAliases().map(function (a) { return String(a).toLowerCase(); }); } catch (e) { /* no Gmail access */ }
+    if (aliases.indexOf(from) !== -1) {
+      opts.from = from;
+      GmailApp.sendEmail(to, subject, body, opts);
+      return;
+    }
+  }
+  MailApp.sendEmail(to, subject, body, opts);
+}
 /** Everyone who gets review alerts: the ADMIN_EMAILS property plus confirmed Editors rows with role "admin". */
 function alertEmails_() {
   var out = adminEmails_();
@@ -164,7 +190,7 @@ function alertEmails_() {
  * Where the starting data comes from: the site's own public/data.json (the nightly backup of this sheet). A new map's
  * is empty, so Set up makes the tabs with headers only; a sheet rebuilt after an accident gets the last backup.
  */
-var SEED_URL = siteUrl_() ? siteUrl_() + 'data.json' : '';
+var SEED_URL = mapSiteUrl_() ? mapSiteUrl_() + 'data.json' : '';
 /** Where "Replace projects, events and actions from the repo" reads from (the site's data.json). */
 var ACTIVITY_URL = SEED_URL;
 /**
@@ -320,10 +346,11 @@ var PROFILE_COLS = PROFILE_BOOL.concat(PROFILE_NUM, PROFILE_STR);
 
 var COLS = {
   'Coalitions': ['id', 'name', 'abbrev', 'description', 'focus_tags', 'geographic_scope', 'color', 'lat', 'lng', 'last_activity',
-    'logo', 'website'],
+    'logo', 'website', 'social_links'],
+  // social_links (Nov 13): the group's own social media accounts, as links, separated by commas or new lines.
   'Organizations': ['id', 'name', 'abbrev', 'type', 'geographic_focus', 'description', 'coalition_ids', 'topic_tags',
     'website', 'logo', 'public_contact', 'hq_address', 'remote', 'lat', 'lng', 'last_activity', 'hidden',
-    'coalition_weights'].concat(PROFILE_COLS),
+    'coalition_weights'].concat(PROFILE_COLS).concat(['social_links']),
   'Connections': ['from_org', 'to_org', 'frequency', 'updated_at', 'reported_by'],
   'Projects': ['id', 'coalition_id', 'host_org_id', 'name', 'description', 'status', 'skills_needed', 'topic_tags', 'link',
     'public_contact', 'location', 'online', 'lat', 'lng', 'last_activity', 'hidden', 'needs_info', 'verified',
@@ -331,8 +358,9 @@ var COLS = {
   'Events': ['id', 'coalition_id', 'host_org_id', 'name', 'description', 'date', 'location', 'online', 'lat', 'lng',
     'topic_tags', 'link', 'public_contact', 'last_activity', 'hidden', 'end', 'recurrence', 'needs_info', 'verified', 'rsvp_link', 'free_food', 'affiliated_only'],
   'Actions': ['id', 'coalition_id', 'kind', 'name', 'urgency', 'skills_needed', 'deadline', 'hidden', 'host_org_id',
-    'description', 'link', 'needs_info', 'verified'],
-  'Editors': ['email', 'role', 'org_ids', 'coalition_ids', 'name', 'notes'],
+    'description', 'link', 'needs_info', 'verified', 'location', 'online', 'lat', 'lng', 'public_contact'],
+  // item_ids (Nov 17): point people for one event, project or action only (the confirmation page's item point people).
+  'Editors': ['email', 'role', 'org_ids', 'coalition_ids', 'name', 'notes', 'item_ids'],
   // The master topic list (any length). People type topics on the forms; typed text is matched against name + aliases.
   'Topics': ['name', 'aliases', 'notes', 'qid', 'seed'],
   // Typed organization or topic names that matched nothing. Add the right alias on Topics (or fix the org) and mark it resolved.
@@ -346,7 +374,7 @@ var COLS = {
 function startText_() { return [
   [REGION.title + ' data', ''],
   ['', ''],
-  ['This spreadsheet is the source of truth for the ' + REGION.title + '. The forms write into it; the site reads from it.', ''],
+  ['This spreadsheet is the source of truth for the ' + REGION.title + '. The map\'s forms write into it; the site reads from it.', ''],
   ['', ''],
   ['Tabs', ''],
   ['Coalitions / Organizations / Projects / Events / Actions', 'The map data. Safe to edit by hand. Lists are comma-separated ids or tags.'],
@@ -361,32 +389,41 @@ function startText_() { return [
   ['hidden', 'Put TRUE to take something off the map without deleting it (the forms\' "remove" option does this).'],
   ['Scores', 'ej_focus, grassroots, policy_expertise, in_building and coalition_weights are set by the core team; no form changes them.'],
   ['Private info', 'Editors, Needs Review, Feedback and Change Log hold emails. They are never published.'],
-  ['', ''],
-  ['Form links', ''],
 ]; }
 
 // ---------------------------------------------------------------- menu
 function onOpen() {
-  var menu = SpreadsheetApp.getUi()
-    .createMenu(REGION.title)
-    .addItem('Set up sheet + forms (run once)', 'setUp')
-    .addItem('Connect to the map\'s website (name, state)', 'connectToSite')
-    .addItem('Replace projects, events and actions from the repo', 'replaceActivityFromRepo')
-    .addItem('Refresh form dropdowns', 'refreshDropdowns')
-    .addItem('Switch forms to typed answers (orgs + topics)', 'typeAnswersOnForms')
-    .addItem('Show form + data links', 'showLinks')
-    .addItem('Fill in missing details (logos, websites, descriptions) from GitHub', 'fillLogosFromGitHub');
-  if (MA_RESEARCH) menu.addItem('Use Wikipedia-based topics on the forms (Turibius)', 'useWikiTopicsOnForms')
-    .addItem('Go back to group-based topics on the forms', 'useGroupTopicsOnForms');
-  menu.addItem('Add reviewed aliases from Unmatched Input (monthly topic review)', 'addReviewedAliases');
-  if (MA_RESEARCH) menu.addItem('Add connections from the Organization Info Form (reviewed list on GitHub)', 'importReviewedConnections');
-  menu.addItem('Update the forms (feedback areas, mission statement, next-step links)', 'updateForms')
-    .addItem('Make key questions required (online?, free food, who can come, help wanted)', 'requireKeyQuestions')
-    .addItem('Re-check event and project pins (wrong town' + (REGION.stateName ? ' or outside ' + REGION.stateName : '') + ')', 'fixPinsOutsideMa');
-  if (MA_RESEARCH) menu.addItem('Apply the source check (hide events, projects and actions with no page that names them)', 'applySourceCheck')
-    .addItem('Link the social justice spreadsheet', 'linkSocialJusticeSheet');
-  menu.addItem('Make confirmation links (one private link per group)', 'makeConfirmationLinks')
-    .addToUi();
+  var forms = hasGoogleForms_();
+  // Menu items for Google Forms only show on a sheet that still has them (new maps don't build any, Dec 6);
+  // the MA map's research items only on the MA map (MA_RESEARCH).
+  var menu = SpreadsheetApp.getUi().createMenu(REGION.title);
+  var add = function (label, fn, formsOnly, maOnly) { if ((!formsOnly || forms) && (!maOnly || MA_RESEARCH)) menu.addItem(label, fn); };
+  add('Set up sheet (run once)', 'setUp');
+  add('Connect to the map\'s website (name, state)', 'connectToSite');
+  add('Replace projects, events and actions from the repo', 'replaceActivityFromRepo');
+  add('Refresh form dropdowns', 'refreshDropdowns', true);
+  add('Switch forms to typed answers (orgs + topics)', 'typeAnswersOnForms', true);
+  add(forms ? 'Show form + data links' : 'Show the live data link', 'showLinks');
+  add('Fill in missing details (logos, websites, descriptions) from GitHub', 'fillLogosFromGitHub');
+  add('Use Wikipedia-based topics on the forms (Turibius)', 'useWikiTopicsOnForms', false, true);
+  add('Go back to group-based topics on the forms', 'useGroupTopicsOnForms', false, true);
+  add('Add reviewed aliases from Unmatched Input (monthly topic review)', 'addReviewedAliases');
+  add('Add connections from the Organization Info Form (reviewed list on GitHub)', 'importReviewedConnections', false, true);
+  add('Fill in social media links found on groups\' websites (only where empty)', 'fillSocialLinksFromWebsiteCheck', false, true);
+  add('Update the forms (feedback areas, mission statement, next-step links)', 'updateForms', true);
+  add('Make key questions required (online?, free food, who can come, help wanted)', 'requireKeyQuestions', true);
+  add('Re-check event and project pins (wrong town' + (REGION.stateName ? ' or outside ' + REGION.stateName : '') + ')', 'fixPinsOutsideMa');
+  add('Apply the source check (hide events, projects and actions with no page that names them)', 'applySourceCheck', false, true);
+  add('Link the social justice spreadsheet', 'linkSocialJusticeSheet', false, true);
+  add('Make confirmation links (one private link per group and coalition)', 'makeConfirmationLinks');
+  add('Update confirmation link addresses (new page address, coalitions)', 'updateConfirmationLinkAddresses');
+  add('Set each group\'s "last updated" date from the Change Log (run once)', 'backfillGroupDates');
+  menu.addToUi();
+}
+
+/** True when this sheet still has Google Forms from before Dec 6 (the MA map's older forms). New maps don't build any. */
+function hasGoogleForms_() {
+  try { return !!PropertiesService.getScriptProperties().getProperty('FORM_ORG'); } catch (e) { return false; }
 }
 
 // ---------------------------------------------------------------- social justice spreadsheet
@@ -449,11 +486,14 @@ function applySourceCheck() {
       var updates = {};
       Object.keys(want).forEach(function (k) { if (str_(r[k]) !== want[k]) updates[k] = want[k]; });
       if (!Object.keys(updates).length) return;
+      var fixed = Object.keys(updates);
+      updates.last_activity = nowIso_();
       writeFields_(sheet, table.headers, r._row, updates);
-      logChange_('', 'Menu', 'updated', '', t[1], str_(r.id), str_(r.name), Object.keys(updates).map(function (k) { return k + ': ' + (str_(r[k]) || '∅') + ' → ' + updates[k]; }).join('\n'));
+      logChange_('', 'Menu', 'updated', '', t[1], str_(r.id), str_(r.name), fixed.map(function (k) { return k + ': ' + (str_(r[k]) || '∅') + ' → ' + updates[k]; }).join('\n'));
       n++;
     });
   });
+  var touched = []; // items changed or added below; their groups' "last updated" moves too
   [[TAB.events, 'event', 'events'], [TAB.projects, 'project', 'projects'], [TAB.actions, 'action', 'actions']].forEach(function (t) {
     var sheet = ss_().getSheetByName(t[0]);
     if (!sheet) return;
@@ -461,6 +501,7 @@ function applySourceCheck() {
     var table = readTable_(sheet);
     eventCheckUpdates_(table.rows, check).forEach(function (u) {
       writeFields_(sheet, table.headers, u.row._row, u.updates);
+      touched.push(u.row, u.updates);
       logChange_('', 'Menu', u.updates.hidden ? 'removed' : 'updated', '', t[1], str_(u.row.id), str_(u.row.name), u.why);
       n++;
     });
@@ -469,10 +510,12 @@ function applySourceCheck() {
     adds[t[2]].forEach(function (row) {
       if (have[row.id]) return;
       appendObject_(sheet, row);
+      touched.push(row);
       logChange_('', 'Menu', 'added', '', t[1], row.id, row.name, 'added from the source check: ' + row.link);
       n++;
     });
   });
+  touchGroups_(touched, nowIso_());
   ss_().toast(n ? 'Changed ' + n + ' item(s). See Change Log.' : 'Everything already passes the check.');
 }
 
@@ -675,6 +718,52 @@ function importReviewedConnections() {
   ss.toast(add.links.length + ' connection(s) and ' + add.memberships.length + ' coalition membership(s) added. See Change Log.');
 }
 
+// ---------------------------------------------------------------- social media links found on groups' own websites (Nov 14)
+var SOCIAL_CHECK_URL = 'https://raw.githubusercontent.com/nkessel/openthink_mycc/development_branch/data-review/2026-11-social-handles.csv';
+
+/**
+ * Pure: rows of the website check (data-review/2026-11-social-handles.csv) → [{ tab: 'org' | 'coalition', id, links }]
+ * for groups whose social_links cell is still empty. A row with a note is left out: the note marks an account that is
+ * probably a host's or a national group's rather than the group's own. Point people confirm or fix the rest on their
+ * confirmation page, so nothing a group or the team typed is ever replaced.
+ */
+function socialLinksToFill_(rows, t) {
+  var head = rows[0].map(function (h) { return String(h).trim(); });
+  var c = function (n) { return head.indexOf(n); };
+  var orgs = {}, coalitions = {};
+  t.orgs.forEach(function (o) { orgs[str_(o.id)] = o; });
+  (t.coalitions || []).forEach(function (x) { coalitions[str_(x.id)] = x; });
+  var found = {}, order = [];
+  rows.slice(1).forEach(function (r) {
+    var id = str_(r[c('group_id')]), url = str_(r[c('url')]);
+    if (!id || !/^https:\/\/\S+$/.test(url) || str_(r[c('note')])) return;
+    var rec = orgs[id] || coalitions[id];
+    if (!rec || str_(rec.social_links)) return;
+    if (!found[id]) { found[id] = []; order.push(id); }
+    if (found[id].indexOf(url) === -1) found[id].push(url);
+  });
+  return order.map(function (id) { return { tab: orgs[id] ? 'org' : 'coalition', id: id, links: found[id].join(', ') }; });
+}
+
+/** Menu: fill empty social_links cells from the website check on GitHub. Safe to run again. */
+function fillSocialLinksFromWebsiteCheck() {
+  var rows = Utilities.parseCsv(UrlFetchApp.fetch(SOCIAL_CHECK_URL).getContentText());
+  var ss = ss_();
+  addMissingColumns_(ss.getSheetByName(TAB.orgs), COLS[TAB.orgs]);
+  addMissingColumns_(ss.getSheetByName(TAB.coalitions), COLS[TAB.coalitions]);
+  var t = readAll_();
+  var fill = socialLinksToFill_(rows, t);
+  var tables = { org: readTable_(ss.getSheetByName(TAB.orgs)), coalition: readTable_(ss.getSheetByName(TAB.coalitions)) };
+  var sheets = { org: ss.getSheetByName(TAB.orgs), coalition: ss.getSheetByName(TAB.coalitions) };
+  fill.forEach(function (f) {
+    var rec = findById_(tables[f.tab].rows, f.id);
+    if (rec) writeFields_(sheets[f.tab], tables[f.tab].headers, rec._row, { social_links: f.links });
+  });
+  logChange_('', 'Menu', 'applied', '', 'social_links', '', 'Website check (data-review/2026-11-social-handles.csv)',
+    fill.length + ' group(s) given social media links: ' + fill.map(function (f) { return f.id; }).join(', '));
+  ss.toast(fill.length + ' group(s) given social media links. See Change Log.');
+}
+
 /** Menu: bring the existing forms up to date without rebuilding them (safe to run again). */
 function updateForms() {
   var props = PropertiesService.getScriptProperties();
@@ -863,11 +952,14 @@ function setUp() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var ui = SpreadsheetApp.getUi();
   if (!ensureSite_(ui) || !ensureAdmins_(ui)) return; // the map's address (name, state) and the core team, asked once
-  SEED_URL = ACTIVITY_URL = siteUrl_() + 'data.json';
+  SEED_URL = ACTIVITY_URL = mapSiteUrl_() + 'data.json';
   PropertiesService.getScriptProperties().setProperty('SHEET_ID', ss.getId());
   var loaded = seedSheet_(ss);
   ensureTrigger_('onReviewEdit', function () { ScriptApp.newTrigger('onReviewEdit').forSpreadsheet(ss).onEdit().create(); });
-  buildForms(loaded);
+  // A sheet that already has Google Forms keeps them up to date; a new map builds none (Dec 6).
+  if (hasGoogleForms_()) { buildForms(loaded); return; }
+  SpreadsheetApp.getUi().alert((loaded === true ? 'Loaded the current map data into the tabs.\n\n' : '') +
+    'The sheet is set up. Next, deploy it as a web app (Deploy → New deployment → Web app) so the map can read it.');
 }
 
 function ensureTrigger_(handler, create) {
@@ -1783,7 +1875,7 @@ function handleSubmit(e) {
  * Check access, then apply or queue for review. `approver` is set when an admin approves a
  * queued submission (access check skipped).
  */
-function processSubmission_(kind, a, email, approver) {
+function processSubmission_(kind, a, email, approver, typedEmail) {
   if (kind === 'feedback') return saveFeedback_(a, email);
   var t = readAll_();
   LABEL_INDEX_ = buildLabelIndex_(t); // match labels against the sheet as it is now
@@ -1802,10 +1894,13 @@ function processSubmission_(kind, a, email, approver) {
   }
   if (kind === 'org' && a[COALITION_EDIT]) return saveCoalitionSubmission_(a, email, approver, t);
   var target = describeTarget_(kind, a, t);
-  // A new organization always needs a verified (Google sign-in) email, even when an admin approves it.
-  if (kind === 'org' && target.isNew && !email) {
-    if (approver) return { ok: false, reason: 'New organizations need a verified email: this submission has none. Ask them to send the form again, signed in with Google.' };
-    queueForReview_(kind, a, email, target, 'NO EMAIL — a new organization needs a verified email');
+  // A new organization from someone without a verified email (the map's email link, from an address not on file)
+  // waits for the core team. Dec 10 (Nathan: "allow ppl to sign up with just email and no Google"): an admin can
+  // approve it when the person typed an email; that email then becomes a pending point person and gets a link to
+  // confirm it, so it can edit nothing until the link is opened. Without any email it still can't be approved.
+  if (kind === 'org' && target.isNew && !email && !(approver && typedEmail)) {
+    if (approver) return { ok: false, reason: 'New organizations need an email: this submission has none. Ask them to send the form again from the map.' };
+    queueForReview_(kind, a, email, target, (TYPED_EMAIL_ || typedEmail) ? 'NEW ORG — a new organization from an email not on file; approving adds it and emails them a link to confirm' : 'NO EMAIL — a new organization needs an email');
     return;
   }
   var access = approver ? { ok: true } : authorize_(email, kind, a, target, t);
@@ -1821,6 +1916,12 @@ function processSubmission_(kind, a, email, approver) {
   // An approved new org: its submitter becomes that org's point-person.
   if (approver && kind === 'org' && target.isNew && email) addEditorOrg_(email, result.id);
   if (kind === 'org' && result.id && result.action !== 'not found') savePointPerson_(result.id, a, email);
+  // Approved new org from a typed (unconfirmed) email: that email is asked to confirm before it can edit anything.
+  if (approver && kind === 'org' && target.isNew && !email && typedEmail && result.id && result.action !== 'not found' &&
+      String(a[Q.pointEmail] || '').trim().toLowerCase() !== typedEmail) {
+    var typedAsPoint = {}; typedAsPoint[Q.pointEmail] = typedEmail; typedAsPoint.via = 'their new-organization form (typed email)';
+    savePointPerson_(result.id, typedAsPoint, '');
+  }
   refreshDropdowns();
 }
 
@@ -1928,8 +2029,10 @@ function authorize_(email, kind, a, target, t) {
   }
   if (!target.isNew) {
     if (!target.record) return { ok: false, reason: 'NOT FOUND — ' + target.label };
-    if (!manages(target.owners)) return { ok: false, reason: 'UNAUTHORIZED — ' + email + ' does not manage the owner of ' + target.id };
     var moving = target.newOwners.orgs.length || target.newOwners.coalitions.length;
+    // A point person for just this item (Editors → item_ids) may edit it, but not move it to another group.
+    if (perms.items[target.id] && !moving) return { ok: true };
+    if (!manages(target.owners)) return { ok: false, reason: 'UNAUTHORIZED — ' + email + ' does not manage the owner of ' + target.id };
     if (moving && !manages(target.newOwners)) return { ok: false, reason: 'UNAUTHORIZED — ' + email + ' cannot move it to an org/coalition they do not manage' };
     return { ok: true };
   }
@@ -1940,7 +2043,7 @@ function authorize_(email, kind, a, target, t) {
 }
 
 function permissionsFor_(email, editors) {
-  var p = { known: false, admin: false, all: false, orgs: {}, coalitions: {} };
+  var p = { known: false, admin: false, all: false, orgs: {}, coalitions: {}, items: {} };
   email = String(email || '').toLowerCase();
   if (email && adminEmails_().indexOf(email) !== -1) { p.known = p.admin = true; }
   (editors || []).forEach(function (r) {
@@ -1950,6 +2053,7 @@ function permissionsFor_(email, editors) {
     if (/^admin$/i.test(str_(r.role))) p.admin = true;
     list_(r.org_ids).forEach(function (id) { if (id === '*') p.all = true; p.orgs[id] = true; });
     list_(r.coalition_ids).forEach(function (id) { if (id === '*') p.all = true; p.coalitions[id] = true; });
+    list_(r.item_ids).forEach(function (id) { p.items[id] = true; });
   });
   return p;
 }
@@ -1973,6 +2077,10 @@ function addEditorOrg_(email, orgId) {
  * confirm (doGet ?verify=…). Pending rows grant nothing until the link is opened.
  */
 function savePointPerson_(orgId, a, submitter) {
+  // The confirmation screen also adds coalition point people (a.groupKind 'coalition': Editors → coalition_ids), and
+  // a.keepDetails stops it from overwriting a person who is already on file (their own details win).
+  // a.groupKind 'item' (Nov 17): a point person for one event, project or action (Editors → item_ids).
+  var idCol = a.groupKind === 'coalition' ? 'coalition_ids' : a.groupKind === 'item' ? 'item_ids' : 'org_ids';
   var email = String(a[Q.pointEmail] || '').trim().toLowerCase();
   if (!email || email.indexOf('@') === -1) return;
   var name = String(a[Q.pointName] || '').trim();
@@ -1985,9 +2093,9 @@ function savePointPerson_(orgId, a, submitter) {
   // Contact details stay on the private Editors tab (never in the public feed), in notes: "phone: …; best way to reach: …"
   var fresh = [phone ? 'phone: ' + phone : '', best ? 'best way to reach: ' + best : ''].filter(Boolean);
   if (row) {
-    var up = { org_ids: uniq_(list_(row.org_ids).concat([orgId])).join(', ') };
-    if (name) up.name = name;
-    if (fresh.length) {
+    var up = {}; up[idCol] = uniq_(list_(row[idCol]).concat([orgId])).join(', ');
+    if (name && !a.keepDetails) up.name = name;
+    if (fresh.length && !a.keepDetails) {
       var rest = str_(row.notes).split(/;\s*/).filter(function (x) {
         return x && !(phone && x.indexOf('phone: ') === 0) && !(best && x.indexOf('best way to reach: ') === 0);
       });
@@ -1997,10 +2105,12 @@ function savePointPerson_(orgId, a, submitter) {
     writeFields_(sheet, table.headers, row._row, up);
   } else {
     var how = a.via || 'the org form';
-    appendObject_(sheet, { email: email, role: verified ? 'editor' : PENDING_ROLE, org_ids: orgId, name: name,
-      notes: fresh.concat([verified ? 'point person from ' + how : 'point person from ' + how + '; waiting for them to confirm their email']).join('; ') });
+    var fresh2 = { email: email, role: verified ? 'editor' : PENDING_ROLE, name: name,
+      notes: fresh.concat([verified ? 'point person from ' + how : 'point person from ' + how + '; waiting for them to confirm their email']).join('; ') };
+    fresh2[idCol] = orgId;
+    appendObject_(sheet, fresh2);
   }
-  if (!verified) sendVerification_(email, orgId, name);
+  if (!verified) sendVerification_(email, orgId, name, a.groupKind, a.label);
 }
 
 /** Editors rows waiting for their email to be confirmed: listed, but allowed nothing. */
@@ -2008,19 +2118,21 @@ var PENDING_ROLE = 'pending';
 function isPending_(r) { return /^pending/i.test(str_(r.role)); }
 
 /** Email a point person a one-time link that confirms the address (doGet ?verify=token). */
-function sendVerification_(email, orgId, name) {
+function sendVerification_(email, orgId, name, groupKind, labelOverride) {
   var token = '';
-  for (var i = 0; i < 4; i++) token += Math.floor(Math.random() * 0x100000000).toString(16);
-  PropertiesService.getScriptProperties().setProperty('VERIFY_' + token, JSON.stringify({ email: email, org: orgId, at: nowIso_() }));
-  var url = '';
-  try { url = ScriptApp.getService().getUrl(); } catch (e) { /* not deployed as a web app (tests) */ }
-  url = (url || PropertiesService.getScriptProperties().getProperty('WEB_APP_URL') || '') + '?verify=' + token;
-  var label = (LABEL_INDEX_ && LABEL_INDEX_.byId.org[orgId]) || orgId;
+  // Each chunk padded to 8 hex characters, so the token is always 32 (unpadded chunks made some links too short
+  // for the confirmation page before Dec 10; the page now accepts those older links too).
+  for (var i = 0; i < 4; i++) token += ('0000000' + Math.floor(Math.random() * 0x100000000).toString(16)).slice(-8);
+  var kind = groupKind === 'coalition' ? 'coalition' : groupKind === 'item' ? 'item' : 'org';
+  PropertiesService.getScriptProperties().setProperty('VERIFY_' + token, JSON.stringify({ email: email, org: orgId, kind: kind, at: nowIso_() }));
+  // The link opens the static confirmation page (it asks the web app to confirm); the old web app address also still works.
+  var url = confirmPageUrl_() + '?verify=' + token;
+  var label = labelOverride || (LABEL_INDEX_ && LABEL_INDEX_.byId[kind] && LABEL_INDEX_.byId[kind][orgId]) || orgId;
   logChange_('', FORM_NAMES.org, 'verification sent', 'PENDING', 'editor', orgId, label, 'point person ' + email + ' asked to confirm their email');
   try {
-    MailApp.sendEmail(email, REGION.title + ': please confirm your email',
+    sendMail_(email, REGION.title + ': please confirm your email',
       'Hi' + (name ? ' ' + name : '') + ',\n\nSomeone named you as the point person for ' + label + ' on the ' + REGION.title + '. ' +
-      'Open this link to confirm your email, so you can keep the organization\'s information up to date:\n\n' + url +
+      'Open this link to confirm your email, so you can keep ' + (kind === 'item' ? 'its' : 'the organization\'s') + ' information up to date:\n\n' + url +
       '\n\nIf this wasn\'t you, ignore this email: nothing changes until the link is opened.');
   } catch (e) { /* quota: the Change Log and Editors tab still show the pending row */ }
 }
@@ -2045,16 +2157,18 @@ function confirmVerification_(token) {
 }
 
 function queueForReview_(kind, a, email, target, reason) {
+  if (NOTE_) reason += ' · ' + NOTE_;
   if (RECHECK_) { RECHECK_.queued = reason; return; } // re-checking a held submission: don't queue it twice
+  if (OUTCOME_) OUTCOME_.queued = reason; // sent from the map (SignIn.gs): tell the site it is waiting for review
   notifySubmitter_(email, submitterMessage_('held', kind, target && (target.label || target.id)));
   var sheet = ss_().getSheetByName(TAB.review);
   var summary = Object.keys(a).filter(function (k) {
     var v = a[k]; return v !== '' && v !== null && !(Array.isArray(v) && !v.length);
   }).map(function (k) { return k + ': ' + (Array.isArray(a[k]) ? a[k].join(', ') : a[k]); }).join('\n');
   appendObject_(sheet, {
-    submitted_at: nowIso_(), email: email, form: FORM_NAMES[kind], record_type: kind,
+    submitted_at: nowIso_(), email: email, form: FORM_NAMES[kind] + (VIA_ ? ' (on the map, ' + VIA_ + ')' : ''), record_type: kind,
     record: target.label, reason: reason, summary: summary, status: 'waiting', reviewed_at: '',
-    payload: JSON.stringify({ kind: kind, answers: a, email: email }),
+    payload: JSON.stringify(TYPED_EMAIL_ ? { kind: kind, answers: a, email: email, typedEmail: TYPED_EMAIL_ } : { kind: kind, answers: a, email: email }),
   });
   var row = sheet.getLastRow();
   sheet.getRange(row, COLS[TAB.review].indexOf('approve') + 1).insertCheckboxes();
@@ -2062,7 +2176,7 @@ function queueForReview_(kind, a, email, target, reason) {
   if (ALERT_ADMINS) {
     try {
       var to = alertEmails_();
-      if (to.length) MailApp.sendEmail(to.join(','), REGION.title + ': submission needs review (' + reason.split(' — ')[0] + ')',
+      if (to.length) sendMail_(to.join(','), REGION.title + ': submission needs review (' + reason.split(' — ')[0] + ')',
         'From: ' + (email || 'unknown') + '\nForm: ' + FORM_NAMES[kind] + '\nAbout: ' + target.label +
         '\nWhy: ' + reason + '\n\n' + summary + '\n\nReview it on the "Needs Review" tab: ' + ss_().getUrl());
     } catch (err) { /* email quota; the Change Log still has it */ }
@@ -2088,12 +2202,22 @@ function notifySubmitter_(email, msg) {
   if (!email || !msg) return;
   try {
     if (PropertiesService.getScriptProperties().getProperty('NOTIFY_SUBMITTERS') === 'off') return;
-    MailApp.sendEmail(email, msg.subject, msg.body);
+    sendMail_(email, msg.subject, msg.body);
   } catch (e) { /* quota or bad address: the change itself is already saved */ }
 }
 
 /** Set while held submissions are re-checked (see recheckWaiting_). @type {{ queued?: string } | null} */
 var RECHECK_ = null;
+/**
+ * Set while a submission sent from the map itself is processed (SignIn.gs): OUTCOME_.queued gets the review
+ * reason, VIA_ says how the person signed in (shown in Change Log / Needs Review), NOTE_ is added to the reason.
+ * @type {{ queued?: string } | null}
+ */
+var OUTCOME_ = null;
+var VIA_ = '';
+var NOTE_ = '';
+/** The address typed on the map's email step when it isn't on file (not confirmed); kept in Needs Review's payload. */
+var TYPED_EMAIL_ = '';
 
 /**
  * Someone was added to (or changed on) the Editors tab: every submission still "waiting" is checked again, and
@@ -2109,7 +2233,7 @@ function recheckWaiting_() {
     try { p = JSON.parse(r.payload); } catch (err) { return; }
     RECHECK_ = { queued: '' };
     try {
-      processSubmission_(p.kind, p.answers, p.email, null);
+      processSubmission_(p.kind, p.answers, p.email, null, p.typedEmail);
     } finally {
       var still = RECHECK_.queued;
       RECHECK_ = null;
@@ -2148,7 +2272,7 @@ function onReviewEdit(e) {
   lock.waitLock(30000);
   try {
     var p = JSON.parse(rec.payload);
-    var res = processSubmission_(p.kind, p.answers, p.email, reviewer || 'admin');
+    var res = processSubmission_(p.kind, p.answers, p.email, reviewer || 'admin', p.typedEmail ? String(p.typedEmail).toLowerCase() : '');
     if (res && res.ok === false) {
       e.range.setValue(false);
       SpreadsheetApp.getActive().toast(res.reason);
@@ -2442,6 +2566,7 @@ function upsert_(tabName, recordType, selection, newLabel, patch) {
     Object.keys(patch).forEach(function (k) { row[k] = patch[k]; changes.push(k + ': ' + patch[k]); });
     appendObject_(sheet, row);
     name = patch.name || '(no name yet)';
+    if (ITEM_TYPES_[recordType]) touchGroups_([row], now);
   } else {
     id = idFromLabel_(selection, recordType === 'organization' ? 'org' : recordType);
     var rec = findById_(table.rows, id);
@@ -2460,15 +2585,105 @@ function upsert_(tabName, recordType, selection, newLabel, patch) {
     if (changes.length) {
       updates.last_activity = now;
       writeFields_(sheet, table.headers, rec._row, updates);
+      // the group it was under before, and the one it is under now (they differ when it moved)
+      if (ITEM_TYPES_[recordType]) touchGroups_([rec, updates], now);
     }
   }
   return { action: action, type: recordType, id: id, name: name, changes: changes.join('\n') };
 }
 
+// ---------------------------------------------------------------- "last updated" on groups
+// Dec 6 (Nathan): groups kept their import date after the data was refreshed. A group's "last updated" date now
+// also moves when one of its events, projects or actions is added, changed or removed.
+var ITEM_TYPES_ = { event: true, project: true, action: true };
+
+/** Pure: the group ids (host_org_id / coalition_id) named by these rows, split by tab. */
+function groupIdsOf_(rows) {
+  var out = { orgs: {}, coalitions: {} };
+  rows.forEach(function (r) {
+    if (!r) return;
+    if (str_(r.host_org_id)) out.orgs[str_(r.host_org_id)] = true;
+    if (str_(r.coalition_id)) out.coalitions[str_(r.coalition_id)] = true;
+  });
+  return out;
+}
+
+/** Sets last_activity to `when` on the groups these rows belong to (never moves a date back). */
+function touchGroups_(rows, when) {
+  var ids = groupIdsOf_(rows);
+  [[TAB.orgs, ids.orgs], [TAB.coalitions, ids.coalitions]].forEach(function (t) {
+    var want = {};
+    Object.keys(t[1]).forEach(function (id) { want[id] = when; });
+    setGroupDates_(t[0], want);
+  });
+}
+
+/** Writes last_activity on rows of a group tab, from { id: isoDate }, only where it makes the date later. */
+function setGroupDates_(tabName, want) {
+  if (!Object.keys(want).length) return 0;
+  var sheet = ss_().getSheetByName(tabName);
+  if (!sheet) return 0;
+  var table = readTable_(sheet);
+  if (table.headers.indexOf('last_activity') === -1) return 0;
+  var n = 0;
+  table.rows.forEach(function (r) {
+    var when = want[str_(r.id)];
+    if (!when || !laterDate_(when, r.last_activity)) return;
+    writeFields_(sheet, table.headers, r._row, { last_activity: when });
+    n++;
+  });
+  return n;
+}
+
+/** Pure: true when date `a` is later than `b` (a blank or unreadable `b` counts as earlier). */
+function laterDate_(a, b) {
+  var ta = new Date(a).getTime(), tb = b instanceof Date ? b.getTime() : new Date(str_(b)).getTime();
+  if (isNaN(ta)) return false;
+  return isNaN(tb) || ta > tb;
+}
+
+/**
+ * Menu, run once: sets each group's "last updated" to the newest change in Change Log for that group or for any of
+ * its events, projects or actions. Only moves dates later; never earlier.
+ */
+function backfillGroupDates() {
+  var log = readTable_(ss_().getSheetByName(TAB.log)).rows;
+  var owner = {};
+  [TAB.events, TAB.projects, TAB.actions].forEach(function (name) {
+    var sh = ss_().getSheetByName(name);
+    if (!sh) return;
+    readTable_(sh).rows.forEach(function (r) { owner[str_(r.id)] = r; });
+  });
+  var want = groupDatesFromLog_(log, owner);
+  var n = setGroupDates_(TAB.orgs, want.orgs) + setGroupDates_(TAB.coalitions, want.coalitions);
+  SpreadsheetApp.getUi().alert('Done: updated the "last updated" date on ' + n + ' group' + (n === 1 ? '' : 's') + '.');
+}
+
+/** Pure: from Change Log rows and { itemId: itemRow }, the newest change date per group, split by tab. */
+function groupDatesFromLog_(log, owner) {
+  var out = { orgs: {}, coalitions: {} };
+  var put = function (bucket, id, when) {
+    if (id && (!out[bucket][id] || laterDate_(when, out[bucket][id]))) out[bucket][id] = when;
+  };
+  log.forEach(function (r) {
+    if (!/^(added|updated|removed)$/.test(str_(r.status))) return;
+    var when = r.timestamp instanceof Date ? r.timestamp.toISOString() : str_(r.timestamp);
+    if (isNaN(new Date(when).getTime())) return;
+    var type = str_(r.record_type), id = str_(r.record_id);
+    if (type === 'organization' || type === 'org') put('orgs', id, when);
+    else if (type === 'coalition') put('coalitions', id, when);
+    else if (ITEM_TYPES_[type] && owner[id]) {
+      put('orgs', str_(owner[id].host_org_id), when);
+      put('coalitions', str_(owner[id].coalition_id), when);
+    }
+  });
+  return out;
+}
+
 function logChange_(email, form, status, flag, type, id, name, changes) {
   var sheet = ss_().getSheetByName(TAB.log);
   appendObject_(sheet, {
-    timestamp: nowIso_(), email: email || '', form: form, status: status, flag: flag || '',
+    timestamp: nowIso_(), email: email || '', form: form + (VIA_ && FORM_NAMES[CUR_.kind] === form ? ' (on the map, ' + VIA_ + ')' : ''), status: status, flag: flag || '',
     record_type: type, record_id: id || '', record_name: name || '', changes: changes || '',
   });
   if (flag && /^(UNAUTHORIZED|NO EMAIL)/.test(flag)) {
@@ -2481,7 +2696,8 @@ function logChange_(email, form, status, flag, type, id, name, changes) {
 /** Deploy → New deployment → Web app (Execute as: me, Who has access: Anyone). */
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  if (p.confirm) return confirmPage_(String(p.confirm)); // a group's confirmation screen (Confirm.gs)
+  if (p.api === 'confirm') return jsonOut_(confirmApiGet_(String(p.t || ''))); // the static confirmation page's data (Confirm.gs)
+  if (p.confirm) return confirmMovedPage_(String(p.confirm)); // old links: the page moved to the static site
   if (p.verify) {
     return HtmlService.createHtmlOutput('<p style="font:16px system-ui;max-width:520px;margin:48px auto">' +
       confirmVerification_(String(p.verify)).replace(/[<>&]/g, '') + '</p>').setTitle(REGION.title);
@@ -2493,6 +2709,14 @@ function doGet(e) {
   }
   data.script_hash = SCRIPT_HASH;
   return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * The static site's writes. Confirmation page: claim, takeover, ping, release, save, submit, verify (Confirm.gs).
+ * On-map forms: google, emailLink, login, submitForm (SignIn.gs). Never throws.
+ */
+function doPost(e) {
+  return jsonOut_(confirmPost_(e));
 }
 
 /**
@@ -2524,7 +2748,7 @@ function buildDataFile_(t, generatedAt) {
       description: str(o.description),
       coalition_ids: list_(o.coalition_ids).filter(function (id) { return coalitionIds[id]; }),
       lat: Number(o.lat), lng: Number(o.lng), last_activity: str(o.last_activity),
-    }, o, ['abbrev', 'website', 'logo', 'public_contact', 'topic_tags', 'remote']);
+    }, o, ['abbrev', 'website', 'logo', 'public_contact', 'topic_tags', 'remote', 'social_links']);
     var prof = {};
     PROFILE_BOOL.forEach(function (k) { if (str(o[k])) prof[k] = isTrue_(o[k]); });
     PROFILE_NUM.forEach(function (k) { if (str(o[k]) && !isNaN(Number(o[k]))) prof[k] = Number(o[k]); });
@@ -2570,7 +2794,7 @@ function buildDataFile_(t, generatedAt) {
   var actions = group(t.actions, function (a) {
     return extra({ id: str(a.id), kind: str(a.kind) || 'task', name: str(a.name),
       skills_needed: list_(a.skills_needed), deadline: str(a.deadline) || null },
-      a, ['urgency', 'description', 'link', 'needs_info', 'verified', 'host_org_id']);
+      a, ['urgency', 'description', 'link', 'needs_info', 'verified', 'host_org_id', 'public_contact'].concat(place));
   });
 
   var coalitions = t.coalitions.filter(function (c) { return c.id; }).map(function (c) {
@@ -2583,6 +2807,7 @@ function buildDataFile_(t, generatedAt) {
       projects: projects['c:' + c.id] || [], events: events['c:' + c.id] || [], actions: actions['c:' + c.id] || [],
       last_activity: str(c.last_activity),
       logo: str(c.logo) || undefined, website: str(c.website) || undefined,
+      social_links: str(c.social_links) || undefined,
     };
   });
 
@@ -2901,10 +3126,10 @@ function siteForms_() {
 }
 
 function showLinks() {
-  writeLinks_();
+  if (hasGoogleForms_()) writeLinks_();
   var url = '';
   try { url = ScriptApp.getService().getUrl() || ''; } catch (e) { /* not deployed yet */ }
-  SpreadsheetApp.getUi().alert('Form links (and the config for the site\'s + button) are on the Start Here tab.\n\n' +
+  SpreadsheetApp.getUi().alert((hasGoogleForms_() ? 'Form links are on the Start Here tab.\n\n' : '') +
     (url ? 'Live data URL: ' + url : 'Live data URL: not deployed yet (Deploy → New deployment → Web app).'));
 }
 

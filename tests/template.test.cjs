@@ -1,6 +1,7 @@
 // Tests the parts of apps-script/Code.gs that let a new map run it unedited:
 //  1. with no region saved, it uses neutral defaults (and starts the sheet empty)
-//  2. connectSite_ reads <site>/region.json and saves it; a bad address changes nothing
+//  2. connectSite_ reads <site>/region.json and saves it (Google sign-in ID included); a bad address changes nothing;
+//     login and review-page links use the map's own address
 //  3. formFields_ finds every question's entry id from pre-filled links (what the site needs to pre-fill forms)
 //  4. long script properties are split and joined back exactly
 //  5. the web app serves the saved forms with the data
@@ -47,7 +48,7 @@ function load(props, fetchMap = {}) {
   const region = {
     title: "WI Climate Organization Map", short: "WI Climate Map", stateName: "Wisconsin", stateCode: "WI",
     bounds: { south: 42.39, west: -92.99, north: 47.18, east: -86.72 }, center: { lat: 43.0731, lng: -89.4012 }, town: "Madison",
-    exampleTowns: "Madison, statewide", exampleOrgs: ["A — monthly"], dataUrl: "",
+    exampleTowns: "Madison, statewide", exampleOrgs: ["A — monthly"], dataUrl: "", googleClientId: "123-abc.apps.googleusercontent.com",
   };
   const props = {};
   const { G, fetched } = load(props, { "https://someone.github.io/wi-map/region.json": JSON.stringify(region) });
@@ -55,7 +56,7 @@ function load(props, fetchMap = {}) {
   assert.equal(props.SITE_URL, undefined, "a failed address isn't kept");
   assert.equal(G("connectSite_")("someone.github.io/wi-map"), "");
   assert.equal(props.SITE_URL, "someone.github.io/wi-map");
-  assert.equal(G("siteUrl_")(), "https://someone.github.io/wi-map/");
+  assert.equal(G("mapSiteUrl_")(), "https://someone.github.io/wi-map/");
   assert.equal(fetched.at(-1), "https://someone.github.io/wi-map/region.json");
   assert.equal(G("REGION").title, "WI Climate Organization Map");
   assert.equal(JSON.parse(props.REGION_JSON).stateName, "Wisconsin");
@@ -68,6 +69,15 @@ function load(props, fetchMap = {}) {
   assert.ok(!again.G("inMass_")(42.36, -71.06), "a Boston pin is outside Wisconsin");
   assert.match(again.G("feedbackDesc_")(), /WI Climate Organization Map did/);
   assert.equal(again.G("startText_")()[0][0], "WI Climate Organization Map data");
+  assert.equal(again.G("REGION").googleClientId, "123-abc.apps.googleusercontent.com", "Sign in with Google comes from map.config.ts");
+  // login links and each group's review page point at this map's site, not the MA map
+  const all = { ...props };
+  const ctx3 = { console, Math, Date, JSON, String, Number, Array, Object, RegExp, isNaN, decodeURIComponent,
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k in all ? all[k] : null), setProperty() {}, deleteProperty() {} }) } };
+  vm.createContext(ctx3);
+  for (const f of ["Code.gs", "Confirm.gs", "SignIn.gs"]) vm.runInContext(fs.readFileSync(path.join(ROOT, "apps-script", f), "utf8"), ctx3);
+  assert.equal(vm.runInContext("confirmPageUrl_()", ctx3), "https://someone.github.io/wi-map/confirm.html");
+  assert.equal(vm.runInContext("siteUrl_()", ctx3), "https://someone.github.io/wi-map/");
   console.log("template: connect to the site OK");
 }
 

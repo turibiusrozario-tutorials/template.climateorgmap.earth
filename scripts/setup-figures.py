@@ -248,17 +248,17 @@ f.text(252, 248, "It's long: the paste takes a few seconds.", 12, fill=DIM)
 figs["editor.svg"] = f
 
 # ---------------------------------------------------------------- Sheets: the map's menu
-f = Fig(800, 300, "Google Sheets: the map's own menu, Set up sheet + forms")
+f = Fig(800, 300, "Google Sheets: the map's own menu, Set up sheet")
 pos = sheet_header(f, "Climate Organization Map")
 cm = pos["Climate Organization Map"]
 f.hl(cm - 8, 48, tw("Climate Organization Map", 13.5) + 16, 28, 1)
 mx = 380
 f.rect(mx, 84, 400, 196, fill="#fff", stroke="#c4c7c5", r=6)
-items = ["Set up sheet + forms (run once)", "Connect to the map's website (name, state)", "Replace projects, events and actions from the repo",
-         "Refresh form dropdowns", "Switch forms to typed answers (orgs + topics)", "…"]
+items = ["Set up sheet (run once)", "Connect to the map's website (name, state)", "Replace projects, events and actions from the repo",
+         "Show the live data link", "Fill in missing details (logos, websites, descriptions) from GitHub", "…"]
 for i, it in enumerate(items):
     f.text(mx + 16, 112 + i * 30, it, 13.5, 600 if i == 0 else 400, fill=INK if i == 0 else DIM)
-f.hl(mx + 6, 92, 250, 30, 2)
+f.hl(mx + 6, 92, 190, 30, 2)
 f.text(24, 290 - 12, "", 12)
 figs["menu.svg"] = f
 
